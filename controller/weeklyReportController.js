@@ -30,7 +30,7 @@ async function reportDivisions(user) {
     return select(`${digilabs}
           AND d.id IN (SELECT ud.division_id FROM user_divisions ud WHERE ud.user_id = :userId)
           AND EXISTS (SELECT 1 FROM users u JOIN department ud2 ON ud2.id = u.department_id
-                      WHERE u.id = :userId AND u.job_role_id = 2 AND u.account_status = 'active' AND ud2.department_name = 'Digilabs')
+                      WHERE u.id = :userId AND u.job_role_id IN (2, 3) AND u.account_status = 'active' AND ud2.department_name = 'Digilabs')
         ORDER BY d.title`, { userId: user.id });
 }
 

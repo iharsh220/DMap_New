@@ -881,8 +881,7 @@ const getAssignedWorkRequestById = async (req, res) => {
                  JOIN tasks t ON t.id = ta.task_id AND t.is_deleted = 0 AND t.work_request_id = :workRequestId
                  JOIN user_divisions ud_assignee ON ud_assignee.user_id = ta.user_id
                  JOIN user_divisions ud_manager ON ud_manager.division_id = ud_assignee.division_id AND ud_manager.user_id = :userId
-                 JOIN users u ON u.id = ud_manager.user_id
-                 JOIN job_role jr ON jr.id = u.job_role_id AND jr.role_title = 'creative manager'`,
+                 JOIN users u ON u.id = ud_manager.user_id AND u.job_role_id IN (2, 3)`,
                 { replacements: { workRequestId: id, userId: user_id }, type: sequelize.QueryTypes.SELECT }
             );
 
@@ -5241,7 +5240,8 @@ const getIssueAssignments = async (req, res) => {
     try {
 
         const manager_id = req.user.id;
-        const isManager = req.user.jobRole && req.user.jobRole.id === 2;
+        // Creative Manager (2) or Creative Lead (3, same rights as the manager)
+        const isManager = !!(req.user.jobRole && [2, 3].includes(Number(req.user.jobRole.id)));
         const { status, review_stage, review, intimate_team, sort, assigned_to } = req.query;
 
 

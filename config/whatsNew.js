@@ -16,6 +16,15 @@
 
 const VERSIONS = [
     {
+        version: '1.12.1',
+        date: '2026-11-30',
+        title: 'Creative Lead has the same rights as the Creative Manager',
+        changes: [
+            { type: 'improved', area: 'Roles', text: 'A Creative Lead can now do everything a Creative Manager does, so the lead can take over when the manager is not available: see the division\'s requests, accept them, create, assign and reassign tasks, see the team\'s tasks, open and approve submitted work, send it back, share it with the client and handle change requests. The weekly report in the admin panel is open to Creative Leads too.' },
+            { type: 'api', area: 'API', text: 'Role 3 (Creative Lead) now passes the manager checks that were role 2 only: GET /users/tasks team view and manager alerts, GET /users/tasks/:id manager view, POST /users/assign-task (was 403), GET /manager/assigned-work-requests/issue-assignments manager view, GET /manager/assigned-work-requests/:id division-manager access, /datatable/admin/reports/* (was 403). Lists of a division\'s managers (issue register, dashboard stats, admin creative-manager lookup) include leads; a Creative Manager is preferred when both exist. GET /datatable/admin/edit/creative-manager adds job_role_id.' }
+        ]
+    },
+    {
         version: '1.12.0',
         date: '2026-11-27',
         title: 'Fixes from the live test: projects, changes, delegation, search',

@@ -72,8 +72,8 @@ const getAssignedTasks = async (req, res) => {
 
         const sortDirection = String(sort || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
-        // Check if user is manager (job_role_id = 2)
-        const isManager = req.user.jobRole && req.user.jobRole.id === 2;
+        // Manager view: Creative Manager (2) or Creative Lead (3, stands in for the manager; owner 2026-11-30)
+        const isManager = !!(req.user.jobRole && [2, 3].includes(Number(req.user.jobRole.id)));
 
         let userIds = [user_id]; // Start with current user
 
@@ -663,8 +663,8 @@ const assignTaskToUser = async (req, res) => {
             });
         }
 
-        // Check if user is manager or super admin (job_role_id = 2 for manager, assuming super admin has different role)
-        const isManager = req.user.jobRole && (req.user.jobRole.id === 2 || req.user.jobRole.id === 1); // Assuming 1 is super admin
+        // Super Admin (1), Creative Manager (2) or Creative Lead (3, same rights as the manager)
+        const isManager = !!(req.user.jobRole && [1, 2, 3].includes(Number(req.user.jobRole.id)));
         if (!isManager) {
             return res.status(403).json({
                 success: false,
@@ -959,7 +959,7 @@ const getTaskById = async (req, res) => {
 
         // Managers (R2): full view only of tasks they manage (request manager, delegated manager,
         // artist's manager); before, any manager could read any task. Others: tasks assigned to them.
-        const isManager = req.user.jobRole && req.user.jobRole.id === 2 && (await isTaskManager(req.user, taskId));
+        const isManager = !!(req.user.jobRole && [2, 3].includes(Number(req.user.jobRole.id)) && (await isTaskManager(req.user, taskId)));
 
         // Get single task with full details
         let userIds = [req.user.id]; // Start with current user

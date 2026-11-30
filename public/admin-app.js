@@ -238,7 +238,8 @@
     const REPORT_PAGES = NAV.flatMap(g => g.items.filter(i => i.reportsOnly).map(i => i.page));
     D.isDigilabsManager = () => {
         const u = user();
-        return !!(u && u.jobRole && u.jobRole.id === 2 && u.department && u.department.department_name === 'Digilabs');
+        // Creative Manager (2) or Creative Lead (3, same rights as the manager) of the Digilabs department
+        return !!(u && u.jobRole && [2, 3].includes(Number(u.jobRole.id)) && u.department && u.department.department_name === 'Digilabs');
     };
     const EDITOR_PAGES = NAV.flatMap(g => g.items.filter(i => i.editorsOnly).map(i => i.page));
     D.canOpenPage = page => D.isAdmin()

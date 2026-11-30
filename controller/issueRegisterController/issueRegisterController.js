@@ -614,7 +614,7 @@ const getIssueAssignmentsWithTaskDetails = async (req, res) => {
                     where: { division_id: { [Op.in]: divisionIds } },
                     include: [{
                         model: User,
-                        where: { job_role_id: 2, account_status: 'active' },
+                        where: { job_role_id: { [Op.in]: [2, 3] }, account_status: 'active' }, // Creative Managers and Leads
                         attributes: ['id', 'name', 'email', 'job_role_id'],
                         include: [
                             { model: JobRole, attributes: ['id', 'role_title'] },

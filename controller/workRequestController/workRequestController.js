@@ -1827,11 +1827,12 @@ const getUserDashboardStats = async (req, res) => {
             include: [{
                 model: User,
                 where: {
-                    job_role_id: 2, // Creative Manager
+                    job_role_id: { [Op.in]: [2, 3] }, // Creative Manager, else the Creative Lead who stands in
                     account_status: 'active'
                 },
                 required: true
             }],
+            order: [[User, 'job_role_id', 'ASC']],
             limit: 1
         });
 
