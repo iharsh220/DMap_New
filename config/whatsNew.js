@@ -16,6 +16,17 @@
 
 const VERSIONS = [
     {
+        version: '1.13.0',
+        date: '2026-12-01',
+        title: 'Mark as complete: only the manager, and only when every item is complete',
+        changes: [
+            { type: 'improved', area: 'Projects', text: 'Only the project\'s manager (Creative Manager or Lead) or the Super Admin can mark a project as complete. The requester (PMT) can no longer do it.' },
+            { type: 'improved', area: 'Projects', text: 'A project can be marked as complete only when every task and every change request has its number of pages, a start date and an end date, the end date is not before the start date and no date is in the future. Otherwise nothing is changed and the message lists exactly which task or change is missing what. Dates are no longer filled in automatically with today.' },
+            { type: 'improved', area: 'History', text: 'Marking a project as complete is recorded with the name of the person who did it, for the project and for every task and change (status, review and dates before and after). A refused attempt is recorded too, with the reasons.' },
+            { type: 'api', area: 'API', text: 'PUT /manager/assigned-work-requests/complete: roles 1, 2, 3 only (route guard; was any logged-in user) and only a manager of the request (work_request_managers) or Super Admin (the creator is no longer allowed): 403 otherwise. 400 when the project is already completed / cancelled / rejected. 400 with `error` (first 10 problems) and `problems` (all) when any live task / change has task_count < 1, a missing start_date or end_date, end_date < start_date, or a date after today; work_request_history action `complete_refused` is written. On success the item dates are kept as they are; the response is unchanged; history: work request `completed` (previous/new status, changes.completed_by), task / issue `completed` with previous/new status, review and review_stage.' }
+        ]
+    },
+    {
         version: '1.12.1',
         date: '2026-11-30',
         title: 'Creative Lead has the same rights as the Creative Manager',

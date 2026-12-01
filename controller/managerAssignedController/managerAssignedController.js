@@ -6151,15 +6151,16 @@ const completeAllTasksAndIssues = async (req, res) => {
 
         // Check if work request exists
         const workRequest = await WorkRequests.findByPk(workRequestId);
-        if (!workRequest) {
+        if (!workRequest || workRequest.is_deleted) {
             return res.status(404).json({
                 success: false,
                 error: 'Work request not found'
             });
         }
 
-        // Check if the user is either the creator of the work request OR a manager assigned to it
-        const isCreator = workRequest.user_id === manager_id;
+        // Only the project's manager marks it complete (owner, 2026-12-01): a Creative Manager / Lead
+        // of the request (work_request_managers) or the Super Admin. The PMT / requester never does
+        // (before, the creator was allowed too).
         const managerAssignment = await WorkRequestManagers.findOne({
             where: {
                 work_request_id: workRequestId,
@@ -6167,10 +6168,17 @@ const completeAllTasksAndIssues = async (req, res) => {
             }
         });
 
-        if (!isCreator && !managerAssignment) {
+        if (!isSuperAdmin(req.user) && !managerAssignment) {
             return res.status(403).json({
                 success: false,
-                error: 'You are not authorized to complete this work request'
+                error: 'Only the project\'s manager can mark it as complete'
+            });
+        }
+
+        if (['completed', 'cancelled', 'rejected'].includes(workRequest.status)) {
+            return res.status(400).json({
+                success: false,
+                error: `The project is already ${workRequest.status}`
             });
         }
 
@@ -6193,27 +6201,51 @@ const completeAllTasksAndIssues = async (req, res) => {
             where: { task_id: taskIds, is_deleted: 0 }
         })).filter(ia => !CLOSED.includes(ia.status));
 
-        // Every completed task / change needs its pages (owner's rule, 2026-11-05): refuse before
-        // writing anything and name what is missing.
-        const noPages = [
-            ...tasks.filter(t => !parsePageCount(t.task_count)).map(t => `task "${t.task_name}" (#${t.id})`),
-            ...issueAssignments.filter(ia => !parsePageCount(ia.task_count)).map(ia => `change #${ia.id}${ia.version ? ' ' + ia.version : ''}`)
+        // Owner's rule (2026-12-01): the project is completed only when EVERY live task and change
+        // (both tables) has pages (task_count >= 1), a start date and an end date, the end date is
+        // not before the start date, and neither date is in the future. Nothing is filled in
+        // automatically any more (before, missing / wrong dates silently became today): the request
+        // is refused, nothing is written, and the problems are listed and logged.
+        const today = todayDateOnly();
+        const dateOf = (value) => (value ? parseDateOnly(String(value).slice(0, 10)) : null);
+        const problemsOf = (item, label) => {
+            const problems = [];
+            if (!parsePageCount(item.task_count)) problems.push('pages missing (must be at least 1)');
+            const start = dateOf(item.start_date);
+            const end = dateOf(item.end_date);
+            if (!start) problems.push('start date missing');
+            if (!end) problems.push('end date missing');
+            if (start && start > today) problems.push(`start date ${start} is in the future`);
+            if (end && end > today) problems.push(`end date ${end} is in the future`);
+            if (start && end && end < start) problems.push(`end date ${end} is before start date ${start}`);
+            return problems.map(p => `${label}: ${p}`);
+        };
+        const problems = [
+            ...tasks.flatMap(t => problemsOf(t, `task "${t.task_name}" (#${t.id})`)),
+            ...issueAssignments.flatMap(ia => problemsOf(ia, `change #${ia.id}${ia.version ? ' ' + ia.version : ''} (task #${ia.task_id})`))
         ];
-        if (noPages.length) {
+        if (problems.length) {
+            // the refused attempt is logged too, with who tried it
+            await recordWorkRequestHistory({
+                req,
+                workRequestId,
+                action: 'complete_refused',
+                previousStatus: workRequest.status,
+                newStatus: workRequest.status,
+                changes: { problems },
+                comments: `Mark as complete refused for ${req.user.name || 'user #' + manager_id}: ${problems.length} problem(s)`,
+                relatedUserId: workRequest.user_id,
+                relatedManagerId: manager_id
+            });
             return res.status(400).json({
                 success: false,
-                error: `Add the number of pages before completing: ${noPages.slice(0, 10).join(', ')}${noPages.length > 10 ? ` and ${noPages.length - 10} more` : ''}`
+                error: `The project cannot be completed yet: ${problems.slice(0, 10).join('; ')}${problems.length > 10 ? `; and ${problems.length - 10} more` : ''}`,
+                problems
             });
         }
 
-        // A completed item always has a start and an end date, with end >= start: keep the real
-        // dates when they are valid, otherwise use today (start never in the future).
-        const today = todayDateOnly();
-        const datesFor = (item) => {
-            const start = item.start_date && String(item.start_date).slice(0, 10) <= today ? String(item.start_date).slice(0, 10) : today;
-            const end = item.end_date && String(item.end_date).slice(0, 10) >= start ? item.end_date : today;
-            return { start_date: start, end_date: end };
-        };
+        // every item is valid: its own dates are kept as they are
+        const datesFor = (item) => ({ start_date: dateOf(item.start_date), end_date: dateOf(item.end_date) });
         const COMPLETED = { status: 'completed', review: 'approved', review_stage: 'final_approved' };
         // response counts keep their old shape ([affected rows]; 0 when there are no changes)
         const tasksUpdateResult = [tasks.length];
@@ -6229,13 +6261,24 @@ const completeAllTasksAndIssues = async (req, res) => {
             }
             await WorkRequests.update({ status: 'completed' }, { where: { id: workRequestId }, transaction });
 
+            // History: who did it (actor name / id from the token) and every value before -> after
+            const byName = req.user.name || `user #${manager_id}`;
+            const snapshot = (item) => ({ status: item.status, review: item.review, review_stage: item.review_stage, start_date: dateOf(item.start_date), end_date: dateOf(item.end_date), task_count: item.task_count });
             await recordWorkRequestHistory({
                 req,
                 workRequestId: workRequestId,
                 action: 'completed',
+                previousStatus: workRequest.status,
+                newStatus: 'completed',
                 previousData: workRequest,
                 nextData: { status: 'completed' },
-                comments: 'All tasks and issues completed by manager',
+                changes: {
+                    status: { before: workRequest.status, after: 'completed' },
+                    completed_by: { id: manager_id, name: byName },
+                    tasks_completed: tasks.length,
+                    changes_completed: issueAssignments.length
+                },
+                comments: `Project marked as complete by ${byName}: ${tasks.length} task(s) and ${issueAssignments.length} change(s)`,
                 relatedUserId: workRequest.user_id,
                 relatedManagerId: manager_id,
                 transaction
@@ -6247,11 +6290,15 @@ const completeAllTasksAndIssues = async (req, res) => {
                     taskId: task.id,
                     workRequestId: workRequestId,
                     action: 'completed',
-                    previousData: task,
-                    nextData: Object.assign({}, COMPLETED, datesFor(task)),
+                    previousData: snapshot(task),
+                    nextData: Object.assign({}, COMPLETED, datesFor(task), { task_count: task.task_count }),
                     previousStatus: task.status,
                     newStatus: 'completed',
-                    comments: 'Task completed while completing all work request items',
+                    previousReview: task.review,
+                    newReview: COMPLETED.review,
+                    previousReviewStage: task.review_stage,
+                    newReviewStage: COMPLETED.review_stage,
+                    comments: `Task completed with the project by ${byName}`,
                     relatedManagerId: manager_id,
                     transaction
                 });
@@ -6264,11 +6311,15 @@ const completeAllTasksAndIssues = async (req, res) => {
                     taskId: issueAssignment.task_id,
                     workRequestId: workRequestId,
                     action: 'completed',
-                    previousData: issueAssignment,
-                    nextData: Object.assign({}, COMPLETED, datesFor(issueAssignment)),
+                    previousData: snapshot(issueAssignment),
+                    nextData: Object.assign({}, COMPLETED, datesFor(issueAssignment), { task_count: issueAssignment.task_count }),
                     previousStatus: issueAssignment.status,
                     newStatus: 'completed',
-                    comments: 'Issue completed while completing all work request items',
+                    previousReview: issueAssignment.review,
+                    newReview: COMPLETED.review,
+                    previousReviewStage: issueAssignment.review_stage,
+                    newReviewStage: COMPLETED.review_stage,
+                    comments: `Change completed with the project by ${byName}`,
                     relatedManagerId: manager_id,
                     transaction
                 });

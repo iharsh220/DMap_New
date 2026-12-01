@@ -50,6 +50,6 @@ router.get('/id/task-types', authenticateToken, checkRole([1, 2, 3]), getTaskTyp
 router.get('/:id/analytics', authenticateToken, checkRole([1, 2, 3]), getTaskAnalytics); // Get task analytics for a specific work request
 
 // Complete all tasks and issues for a work request
-router.put('/complete', authenticateToken, ro(req => ['workRequest', req.body.work_request_id]), completeAllTasksAndIssues); // Complete all tasks and issues for a work request
+router.put('/complete', authenticateToken, checkRole([1, 2, 3]), ro(req => ['workRequest', req.body.work_request_id]), completeAllTasksAndIssues); // Complete all tasks and issues for a work request
 
 module.exports = router;

@@ -71,15 +71,22 @@ const A = 'datatable/admin/';
         await sql('UPDATE tasks SET task_count = 2 WHERE work_request_id = ? AND task_count < 1', [wr.id]);
         await sql('UPDATE issue_assignments ia JOIN tasks t ON t.id = ia.task_id SET ia.task_count = 1, ia.start_date = ? WHERE t.work_request_id = ? AND ia.task_count < 1', [plus(5), wr.id]);
         await sql('UPDATE issue_assignments ia JOIN tasks t ON t.id = ia.task_id SET ia.start_date = ?, ia.end_date = NULL WHERE t.work_request_id = ? AND ia.id = ?', [plus(5), wr.id, wrIssues[0].id]);
+        // owner's rule 2026-12-01: wrong / missing dates are refused (no longer filled in with today)
+        r = await api(wr.manager_id, 'PUT', 'manager/assigned-work-requests/complete', { work_request_id: wr.id });
+        check('complete all with a change starting in the future and no end date -> 400 naming it', r.status === 400 && r.body.error.includes('#' + wrIssues[0].id) && /future/.test(r.body.error) && /end date missing/.test(r.body.error), r.status + ' ' + r.body.error);
+        check('refused again: nothing written', (await sql('SELECT status FROM work_requests WHERE id = ?', [wr.id]))[0].status === saved.wrs[0].status);
+        // give every live task / change valid dates (start <= end <= today), then complete
+        await sql("UPDATE tasks SET start_date = ?, end_date = ? WHERE work_request_id = ? AND is_deleted = 0 AND status NOT IN ('cancelled','rejected')", [plus(-10), plus(-2), wr.id]);
+        await sql("UPDATE issue_assignments ia JOIN tasks t ON t.id = ia.task_id SET ia.start_date = ?, ia.end_date = ? WHERE t.work_request_id = ? AND ia.is_deleted = 0 AND ia.status NOT IN ('cancelled','rejected')", [plus(-9), plus(-1), wr.id]);
         r = await api(wr.manager_id, 'PUT', 'manager/assigned-work-requests/complete', { work_request_id: wr.id });
         check('complete all -> 200 with the old response fields', r.status === 200 && r.body.success === true && r.body.data && 'tasks_updated' in r.body.data, r.status + ' ' + JSON.stringify(r.body).slice(0, 160));
         const ts = await sql('SELECT id, status, start_date, end_date FROM tasks WHERE work_request_id = ? AND is_deleted = 0', [wr.id]);
         const cancelled = ts.find(x => x.id === wrTasks[1].id);
         check('cancelled task stays cancelled', cancelled.status === 'cancelled', cancelled.status);
         const done1 = ts.filter(x => x.id !== wrTasks[1].id);
-        check('every other task completed with start and end date, end >= start', done1.every(x => x.status === 'completed' && x.start_date && x.end_date && x.end_date >= x.start_date), JSON.stringify(done1));
+        check('every other task completed, its own dates kept', done1.every(x => x.status === 'completed' && x.start_date === plus(-10) && x.end_date === plus(-2)), JSON.stringify(done1));
         const is = await sql('SELECT ia.id, ia.status, ia.start_date, ia.end_date FROM issue_assignments ia JOIN tasks t ON t.id = ia.task_id AND t.is_deleted = 0 AND t.status NOT IN (\'cancelled\', \'rejected\') WHERE t.work_request_id = ? AND ia.is_deleted = 0 AND ia.status NOT IN (\'cancelled\', \'rejected\')', [wr.id]);
-        check('every change completed with dates; future start moved to today', is.every(x => x.status === 'completed' && x.start_date <= today() && x.end_date && x.end_date >= x.start_date), JSON.stringify(is));
+        check('every change completed, its own dates kept', is.every(x => x.status === 'completed' && x.start_date === plus(-9) && x.end_date === plus(-1)), JSON.stringify(is));
 
         // ---------- manager updateTask: no reassigning a completed task
         const [ct] = await sql(`SELECT t.id, ta.user_id, m.manager_id FROM tasks t JOIN task_assignments ta ON ta.task_id = t.id JOIN work_request_managers m ON m.work_request_id = t.work_request_id
