@@ -7504,9 +7504,8 @@ async function resolveOverviewScope(req, params = req.query) {
         return { status: 400, error: 'Invalid division_id or user_id' };
     }
 
-    const divisions = isAdmin
-        ? await select('SELECT id, title FROM division ORDER BY title')
-        : await select('SELECT DISTINCT d.id, d.title FROM user_divisions ud JOIN division d ON d.id = ud.division_id WHERE ud.user_id = :me ORDER BY d.title', { me });
+    const ownDivisions = await select('SELECT DISTINCT d.id, d.title FROM user_divisions ud JOIN division d ON d.id = ud.division_id WHERE ud.user_id = :me ORDER BY d.title', { me });
+    const divisions = isAdmin ? await select('SELECT id, title FROM division ORDER BY title') : ownDivisions;
     const divisionIds = divisions.map(d => d.id);
 
     // Roster for the person filter: all users for the admin, the team for everyone else
@@ -7534,7 +7533,7 @@ async function resolveOverviewScope(req, params = req.query) {
     if (people && !people.length) people = [0];
     if (team && !team.length) team = [0];
 
-    return { isAdmin, me, divisionId, userId, divisions, roster, people, team };
+    return { isAdmin, me, divisionId, userId, divisions, ownDivisions, roster, people, team };
 }
 
 // SQL conditions (no leading AND) that limit work requests (alias wr), tasks (t), changes (ia)
@@ -7587,17 +7586,18 @@ async function gridOverviewScope(req) {
 // Cross-entity KPIs, trends and per-person totals for the admin Overview page, limited to the
 // caller's scope (see resolveOverviewScope). Optional ?from=&to= (YYYY-MM-DD) limit everything
 // to items created in that range; the monthly trend covers the 12 months up to `to`.
-// Page KPIs sum completed Content work by end_date.
+// Page KPIs sum completed work by end_date and assigned creative user division.
 const getOverviewData = async (req, res) => {
     try {
         const scope = await resolveOverviewScope(req);
         if (scope.error) return res.status(scope.status).json({ success: false, error: scope.error });
         const { people } = scope;
+        const pageDivisionIds = scope.divisionId ? [scope.divisionId] : scope.ownDivisions.map(division => division.id);
 
         const isDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
         const from = isDate(req.query.from) ? req.query.from : null;
         const to = isDate(req.query.to) ? req.query.to : null;
-        const replacements = Object.assign({ from, to }, scopeReplacements(scope));
+        const replacements = Object.assign({ from, to, pageDivisionIds }, scopeReplacements(scope));
         const range = column => [from ? `${column} >= :from` : null, to ? `${column} < DATE_ADD(:to, INTERVAL 1 DAY)` : null].filter(Boolean).map(c => ` AND ${c}`).join('');
         const select = (sql) => sequelize.query(sql, { replacements, type: sequelize.QueryTypes.SELECT });
         const counts = (column, statuses) => Object.entries(statusCountSql(column, statuses)).map(([key, sql]) => `${sql} AS ${key}`).join(', ');
@@ -7610,20 +7610,18 @@ const getOverviewData = async (req, res) => {
         const feedbackScope = scopeSql ? ` AND ${scopeSql.feedback}` : '';
 
         // Match the grids' CU Vertical assignment paths. EXISTS counts each item once.
-        const contentTask = `EXISTS (
+        const taskPagesDivision = pageDivisionIds.length ? `AND EXISTS (
             SELECT 1 FROM task_assignments ta
             JOIN user_divisions ud ON ud.user_id = ta.user_id
-            JOIN division d ON d.id = ud.division_id
-            WHERE ta.task_id = t.id AND d.title = 'Content'
-        )`;
-        const contentChange = `EXISTS (
+            WHERE ta.task_id = t.id AND ud.division_id IN (:pageDivisionIds)
+        )` : 'AND 1 = 0';
+        const changePagesDivision = pageDivisionIds.length ? `AND EXISTS (
             SELECT 1 FROM issue_user_assignments iua
             JOIN user_divisions ud ON ud.user_id = iua.user_id
-            JOIN division d ON d.id = ud.division_id
             WHERE iua.issue_assignment_id = ia.id
               AND iua.user_id <> COALESCE(ia.requested_by_user_id, 0)
-              AND d.title = 'Content'
-        )`;
+              AND ud.division_id IN (:pageDivisionIds)
+        )` : 'AND 1 = 0';
 
         const openTask = "t.status NOT IN ('completed', 'cancelled', 'rejected', 'draft')";
         const openIssue = "ia.status NOT IN ('completed', 'cancelled', 'rejected')";
@@ -7638,9 +7636,9 @@ const getOverviewData = async (req, res) => {
             select(`SELECT COUNT(*) AS total, ${counts('ia.status', ISSUE_STATUSES)}, COUNT(DISTINCT ia.task_id) AS tasks_with_changes
                 FROM issue_assignments ia WHERE ia.is_deleted = 0${range('ia.created_at')}${issueScope}`),
             select(`SELECT SUM(t.task_count) AS pages FROM tasks t
-                WHERE t.is_deleted = 0 AND t.status = 'completed' AND ${contentTask}${range('t.end_date')}${taskScope}`),
+                WHERE t.is_deleted = 0 AND t.status = 'completed' ${taskPagesDivision}${range('t.end_date')}${taskScope}`),
             select(`SELECT SUM(ia.task_count) AS pages FROM issue_assignments ia
-                WHERE ia.is_deleted = 0 AND ia.status = 'completed' AND ${contentChange}${range('ia.end_date')}${issueScope}`),
+                WHERE ia.is_deleted = 0 AND ia.status = 'completed' ${changePagesDivision}${range('ia.end_date')}${issueScope}`),
             select(`SELECT COUNT(DISTINCT wr.user_id) AS clients, COUNT(DISTINCT wr.request_type_id) AS verticals
                 FROM work_requests wr WHERE wr.is_deleted = 0${range('wr.created_at')}${wrScope}`),
             select(`SELECT COUNT(*) AS total, AVG(f.rating_functionality) AS functionality, AVG(f.rating_timeliness) AS timeliness,
