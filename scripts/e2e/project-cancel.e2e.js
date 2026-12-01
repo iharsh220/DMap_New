@@ -56,7 +56,7 @@ const A = 'datatable/admin/';
         await setTask(tDone, ['completed', plus(-20), plus(-15), 'approved', 'final_approved', 4]);
         for (const t of tClosed) await setTask(t, ['cancelled', null, null, 'pending', 'not_started', 0]);
         await setChange(cStarted, ['in_progress', plus(-1), null, 'pending', 'not_started', 1]);
-        await setChange(cOpen, ['m_pending', null, null, 'pending', 'not_started', 0]);
+        await setChange(cOpen, ['rejected', plus(-4), plus(-3), 'pending', 'not_started', 0]);
         for (const c of cDone) await setChange(c, ['completed', plus(-8), plus(-7), 'approved', 'final_approved', 1]);
 
         // ---------- preview
@@ -65,7 +65,7 @@ const A = 'datatable/admin/';
         const st = pv.summary || {};
         check('preview (request manager) 200, can cancel, date = today', r.status === 200 && pv.can_cancel === true && pv.cancel_date === T, r.status + ' ' + JSON.stringify(r.body).slice(0, 200));
         check('preview task counts: 1 started, 2 not started, 1 waiting approval, 1 completed', st.tasks && st.tasks.in_progress === 1 && st.tasks.not_started === 2 && st.tasks.pending_approval === 1 && st.tasks.completed === 1 && st.tasks.closed === tClosed.length, JSON.stringify(st.tasks));
-        check('preview change counts: 1 started, 1 not started, rest completed', st.changes && st.changes.in_progress === 1 && st.changes.not_started === 1 && st.changes.completed === cDone.length, JSON.stringify(st.changes));
+        check('preview change counts: 1 started, 1 rejected, rest completed', st.changes && st.changes.in_progress === 1 && st.changes.rejected === 1 && st.changes.completed === cDone.length, JSON.stringify(st.changes));
         check('preview lists who is notified (requester + manager)', (pv.notify || []).some(x => x.kind === 'requester' && x.id === w.user_id) && (pv.notify || []).some(x => x.kind === 'manager'), JSON.stringify(pv.notify));
 
         // ---------- access and reason
@@ -103,7 +103,7 @@ const A = 'datatable/admin/';
         x = await crow(cStarted.id);
         check('started change: cancelled, end = cancellation date', x.status === 'cancelled' && x.start_date === plus(-1) && x.end_date === T, JSON.stringify(x));
         x = await crow(cOpen.id);
-        check('open change (m_pending): cancelled, no dates', x.status === 'cancelled' && !x.start_date && !x.end_date, JSON.stringify(x));
+        check('rejected change: cancelled, dates kept', x.status === 'cancelled' && x.start_date === plus(-4) && x.end_date === plus(-3), JSON.stringify(x));
 
         // ---------- audit
         const [wh] = await sql(`SELECT * FROM work_request_history WHERE work_request_id = ? AND action = 'cancelled' AND id > ?`, [w.id, maxIds.wh || 0]);

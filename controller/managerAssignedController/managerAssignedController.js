@@ -2854,7 +2854,7 @@ const deleteWorkRequest = async (req, res) => {
 
 // Cancel a project (owner's rules in services/projectCancellationService.js): request's managers and
 // Super Admin, reason required, cancellation date = today; started work gets the cancellation date
-// as end date, work not started is cancelled, submitted / completed work is kept; audit + emails.
+// as end date, every non-completed task and issue is cancelled; audit + emails.
 // Response keeps { success, message } and adds `data` (summary and every affected item).
 const cancelWorkRequest = async (req, res) => {
     try {

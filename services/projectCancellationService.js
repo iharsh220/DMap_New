@@ -10,7 +10,8 @@
 //                           -> 'cancelled', no start / end date
 //       submitted, awaiting review / approval (completed, not final approved)
 //                           -> unchanged; flagged; the normal review + PMT approval still works
-//       completed + final approved, cancelled, rejected            -> unchanged
+//       rejected             -> 'cancelled', dates kept
+//       completed + final approved, cancelled                      -> unchanged
 //   - Audit: one work_request_history row 'cancelled' (reason, date, summary, every item that
 //     changed with its old and new status / dates) and one task / issue history row per item.
 //   - After the cancellation the project is read-only (see `blockIfProjectCancelled`), except the
@@ -39,7 +40,8 @@ const isFinal = x => x.review === 'approved' && x.review_stage === 'final_approv
 
 // category of one task / change for a cancellation on `today`
 const classify = (kind, x, today) => {
-    if (x.status === 'cancelled' || x.status === 'rejected') return 'closed';
+    if (x.status === 'cancelled') return 'closed';
+    if (x.status === 'rejected') return 'rejected';
     if (x.status === 'completed') return isFinal(x) ? 'completed' : 'pending_approval';
     const acceptedStatus = kind === 'task' ? 'accepted' : 'u_accepted';
     const started = x.status === 'in_progress' || (x.status === acceptedStatus && x.start_date && x.start_date <= today);
@@ -51,6 +53,7 @@ const newValues = (category, x, today) => {
         return { status: 'cancelled', start_date: x.start_date && x.start_date <= today ? x.start_date : today, end_date: today };
     }
     if (category === 'not_started') return { status: 'cancelled', start_date: null, end_date: null };
+    if (category === 'rejected') return { status: 'cancelled', start_date: x.start_date, end_date: x.end_date };
     return null;
 };
 
@@ -101,7 +104,7 @@ const plan = (data, today) => {
     const items = [];
     const summary = {};
     for (const [kind, list] of [['task', tasks], ['change', changes]]) {
-        const counts = { in_progress: 0, not_started: 0, pending_approval: 0, completed: 0, closed: 0 };
+        const counts = { in_progress: 0, not_started: 0, pending_approval: 0, completed: 0, closed: 0, rejected: 0 };
         for (const x of list) {
             const category = classify(kind, x, today);
             counts[category]++;
@@ -175,11 +178,11 @@ const cancel = async (req, workRequestId, body = {}) => {
 
         const comment = `Project cancelled on ${today}: ${reason}`;
         for (const item of p.items) {
-            if (!['in_progress', 'not_started'].includes(item.category)) continue;
+            if (item.status === item.new_status) continue;
             const table = item.kind === 'task' ? 'tasks' : 'issue_assignments';
             const upd = await sequelize.query(
                 `UPDATE ${table} SET status = 'cancelled', start_date = :start, end_date = :end, notification_alert = 0
-                 WHERE id = :id AND status = :status AND is_deleted = 0`,
+                 WHERE id = :id AND status <=> :status AND is_deleted = 0`,
                 { replacements: { id: item.id, status: item.status, start: item.new_start_date, end: item.new_end_date }, transaction });
             if (!affected(upd)) throw new CancelError(409, `The ${item.kind} #${item.id} changed in the meantime; reload and try again`);
             const before = { status: item.status, start_date: item.start_date, end_date: item.end_date };
@@ -187,7 +190,7 @@ const cancel = async (req, workRequestId, body = {}) => {
             const common = {
                 req, transaction, workRequestId, action: 'cancelled_with_project', previousData: before, nextData: after,
                 previousStatus: item.status, newStatus: 'cancelled',
-                comments: item.category === 'in_progress' ? `${comment} (work had started; end date set to the cancellation date)` : `${comment} (not started)`
+                comments: item.category === 'in_progress' ? `${comment} (work had started; end date set to the cancellation date)` : comment
             };
             if (item.kind === 'task') await recordTaskHistory(Object.assign({ taskId: item.id }, common));
             else await recordIssueHistory(Object.assign({ issueAssignmentId: item.id, taskId: item.task_id }, common));
@@ -241,7 +244,7 @@ const affected = res => {
     return 0;
 };
 
-const LABEL = { in_progress: 'Started: cancelled, end date = cancellation date', not_started: 'Not started: cancelled', pending_approval: 'Submitted: waiting for review / approval', completed: 'Completed: unchanged', closed: 'Already closed' };
+const LABEL = { in_progress: 'Started: cancelled, end date = cancellation date', not_started: 'Not started: cancelled', pending_approval: 'Submitted: waiting for review / approval', completed: 'Completed: unchanged', closed: 'Already closed', rejected: 'Rejected: cancelled, dates kept' };
 
 const notify = async (req, data, p, reason) => {
     try {
