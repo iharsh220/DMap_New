@@ -118,6 +118,7 @@
         }
         const url = /^(https?:)?\//.test(path) ? path : ADMIN + path;
         const res = await fetch(url, { method: opts.method || 'GET', headers, body, signal: opts.signal });
+        if (opts.responseType === 'blob' && res.ok) return res.blob();
         let data = null;
         try { data = await res.json(); } catch (e) { /* not JSON */ }
         const error = data && (data.error || data.message);
@@ -216,7 +217,8 @@
         ] },
         // Weekly report (one page, its tabs as nav items): Super Admin and the Digilabs department's
         // Creative Managers (the API checks it too)
-        { section: 'Report', items: [
+        { section: 'Reports', items: [
+            { page: 'generate-report', label: 'Generate Report', icon: 'file-earmark-bar-graph' },
             { page: 'reports', hash: 'client', label: 'Client work', icon: 'briefcase', reportsOnly: true },
             { page: 'reports', hash: 'init', label: 'Initiatives', icon: 'lightbulb', reportsOnly: true },
             { page: 'reports', hash: 'extra', label: 'Highlight & notes', icon: 'stars', reportsOnly: true },
@@ -1051,8 +1053,8 @@
     function Grid(mount, cfg) {
         this.mount = mount;
         this.admin = D.isAdmin();
-        // View-only for everyone except Super Admin and managers: no Edit / Delete row actions (the API also returns 403)
-        this.cfg = D.canEditWork() ? cfg : Object.assign({}, cfg, { rowActions: null });
+        // Work grids restrict edits to managers and admins. Owner-scoped grids can supply their own actions.
+        this.cfg = cfg.allowRowActions || D.canEditWork() ? cfg : Object.assign({}, cfg, { rowActions: null });
         this.columns = cfg.columns.filter(c => !c.adminOnly || this.admin).map(c => Object.assign({ filterKind: defaultFilter(c) }, c));
         this.byKey = {};
         this.columns.forEach(c => { this.byKey[c.key] = c; });
@@ -1136,7 +1138,9 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
         this.mount.querySelector('[data-act="columns"]').addEventListener('click', e => this.openColumnPicker(e.currentTarget));
         this.mount.querySelector('[data-act="density"]').addEventListener('click', () => { this.compact = !this.compact; this.el.grid.classList.toggle('is-compact', this.compact); this.save(); this.pin(); });
         this.mount.querySelector('[data-act="refresh"]').addEventListener('click', () => this.load());
-        this.mount.querySelector('[data-act="export"]').addEventListener('click', e => {
+        const exportButton = this.mount.querySelector('[data-act="export"]');
+        exportButton.hidden = this.cfg.exportable === false;
+        exportButton.addEventListener('click', e => {
             D.menu(e.currentTarget, [
                 { icon: 'file-earmark-excel', label: 'Excel (.xlsx) – all filtered rows', onClick: () => this.export('xlsx') },
                 { icon: 'filetype-csv', label: 'CSV – all filtered rows', onClick: () => this.export('csv') }
@@ -1216,7 +1220,14 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
     Grid.prototype.filterSummary = function (col, f) {
         if (f.type === 'contains') return f.value;
         if (f.type === 'exact') {
-            const labels = f.values.map(v => (col.type === 'bool' ? (v === '1' ? 'Yes' : 'No') : col.type === 'status' || col.type === 'enum' ? (col.labels && col.labels[v]) || D.statusLabel(v) : v));
+            const options = this.optionsFor(col);
+            const labels = f.values.map(v => {
+                if (Array.isArray(options)) {
+                    const option = options.find(item => String(item.value) === String(v));
+                    if (option) return option.label;
+                }
+                return col.type === 'status' || col.type === 'enum' ? (col.labels && col.labels[v]) || D.statusLabel(v) : v;
+            });
             return labels.length <= 2 ? labels.join(', ') : `${labels[0]} +${labels.length - 1}`;
         }
         const fm = v => (col.filterKind === 'daterange' ? fmt.date(v) : col.filterKind === 'tat' ? v + 'h' : v);
@@ -1697,6 +1708,16 @@ ${share !== null ? `<div class="dm-kpi-meter fg-${esc(k.tone || 'brand')}"><span
         const cols = this.columns.filter(c => !c.filterOnly);
         D.toast(`Preparing ${type === 'csv' ? 'CSV' : 'Excel'} export of ${fmt.num(this.total)} rows…`, 'info', 2500);
         try {
+            if (type === 'xlsx' && this.cfg.exportEndpoint) {
+                const blob = await api(this.cfg.exportEndpoint + '?' + this.params(true), { responseType: 'blob' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `${this.cfg.exportName || this.cfg.id}_${isoDay(new Date())}.xlsx`;
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                return;
+            }
             const res = await api(this.cfg.endpoint + '?' + this.params(true).toString());
             const rows = (this.cfg.rowsFrom ? this.cfg.rowsFrom(res) : res.data || []).map(row => cols.map(c => {
                 const v = c.exportValue ? c.exportValue(row) : this.value(c, row);

@@ -4,6 +4,7 @@ const path = require('path');
 const paginationMiddleware = require('../middleware/paginationMiddleware');
 const { authenticateToken } = require('../middleware/jwtMiddleware');
 const { checkRole } = require('../middleware/roleMiddleware');
+const workReports = require('../controller/workReportController');
 const { reportAccess, getReportData, postReportAction, uploadHighlight, generateReport, downloadReport, highlightImage } = require('../controller/weeklyReportController');
 const { cachedAdminData, invalidateAdminCache } = require('../services/adminCacheService');
 const { blockIfProjectCancelled: ro } = require('../services/projectCancellationService'); // a cancelled project is read-only
@@ -12,7 +13,7 @@ const { getAdminData, getAllFeedback, getClientsData,getTaskDetailsData, getTask
 // Every admin API call needs a valid access token. Only the HTML pages, their shared
 // CSS/JS and the upload progress streams (EventSource cannot send headers; they are
 // keyed by a random job id) are served without one.
-const PUBLIC_ADMIN_GET_PATHS = /^\/admin\/(login|overview|master-data|whats-new|clients|projectsdetails|taskdetails|issuedetails|workrequesttasks|powerbi|leaves|master-card|feedback|reports|dmap-theme\.css|admin-app\.js)$|^\/admin\/(leaves|master-card)\/upload\/progress\/[^/]+$/;
+const PUBLIC_ADMIN_GET_PATHS = /^\/admin\/(login|overview|master-data|whats-new|clients|projectsdetails|taskdetails|issuedetails|workrequesttasks|powerbi|leaves|master-card|feedback|reports|generate-report|dmap-theme\.css|admin-app\.js)$|^\/admin\/(leaves|master-card)\/upload\/progress\/[^/]+$/;
 
 // Power BI / reporting feeds: these three read-only data endpoints work without a token,
 // while still running authenticateToken when an Authorization header is sent (so Super Admin
@@ -203,6 +204,21 @@ router.post('/admin/reports/highlight/upload', reportAccess, uploadHighlight);
 router.post('/admin/reports/generate', reportAccess, generateReport);
 router.get('/admin/reports/download', reportAccess, downloadReport);
 router.get('/admin/reports/img', reportAccess, highlightImage);
+
+router.get('/admin/generate-report', (req, res) => {
+    res.sendFile(path.join(__dirname, '..', 'public', 'generate-report.html'));
+});
+const reportHandler = handler => (req, res, next) => handler(req, res).catch(next);
+const reportContributor = (req, res, next) => {
+    if (req.user.jobRole?.id === 1) return res.status(403).json({ success: false, error: 'Access denied' });
+    next();
+};
+router.get('/admin/generate-report/options', reportHandler(workReports.options));
+router.get('/admin/generate-report/data', reportHandler(workReports.list));
+router.get('/admin/generate-report/export', adminOnly, reportHandler(workReports.exportExcel));
+router.post('/admin/generate-report/data', reportHandler(workReports.save));
+router.put('/admin/generate-report/data/:id', reportContributor, reportHandler(workReports.save));
+router.delete('/admin/generate-report/data/:id', reportContributor, reportHandler(workReports.remove));
 
 // Serve feedback HTML
 router.get('/admin/feedback', (req, res) => {
