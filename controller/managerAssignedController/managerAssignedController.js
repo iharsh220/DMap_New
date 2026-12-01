@@ -34,7 +34,7 @@ const {
 const { sendMail } = require('../../services/mailService');
 const { renderTemplate } = require('../../services/templateService');
 const { recordWorkRequestHistory, recordTaskHistory, recordIssueHistory, getTaskHistory: getTaskHistoryRecords, getIssueHistory: getIssueHistoryRecords } = require('../../services/historyService');
-const { isSuperAdmin, hasManagerAccessForWorkItem, canActOnTask, isDelegatedAway, managedTaskIdsSubquery, managerProjectIdsSql, sharesDivision, assignTargetError, canViewWorkRequest, workRequestIdForTask, workRequestIdForIssue } = require('../../services/accessService');
+const { isSuperAdmin, isWorkRequestManager, hasManagerAccessForWorkItem, canActOnTask, isDelegatedAway, managedTaskIdsSubquery, managerProjectIdsSql, sharesDivision, assignTargetError, canViewWorkRequest, workRequestIdForTask, workRequestIdForIssue } = require('../../services/accessService');
 const { pickModelFilters, pickModelFields } = require('../../utils/queryFilters');
 const { parseId, parseIdArray, parseDateOnly, safePathSegment, parsePageCount, todayDateOnly } = require('../../utils/validators');
 const projectCancellation = require('../../services/projectCancellationService');
@@ -2900,30 +2900,17 @@ const deleteTask = async (req, res) => {
         }
         const manager_id = req.user.id;
 
-        // Find the task with its work request
         const task = await Tasks.findOne({
             where: { id: taskId, is_deleted: 0 },
-            include: [
-                {
-                    model: WorkRequests,
-                    required: true,
-                    include: [
-                        {
-                            model: WorkRequestManagers,
-                            where: { manager_id: manager_id },
-                            required: true,
-                            attributes: []
-                        }
-                    ]
-                }
-            ]
+            include: [{ model: WorkRequests, required: true }]
         });
 
-        if (!task) {
+        const canDelete = task && (
+            await isWorkRequestManager(manager_id, task.work_request_id) ||
+            (!isSuperAdmin(req.user) && await canActOnTask(req.user, task.id))
+        );
+        if (!canDelete) {
             return res.status(404).json({ success: false, error: 'Task not found or not assigned to you' });
-        }
-        if (await isDelegatedAway(req.user, task.id)) {
-            return res.status(403).json({ success: false, error: 'This task was delegated to another manager; only that manager can change it' });
         }
 
         // Record deletion before soft deleting
