@@ -7587,7 +7587,7 @@ async function gridOverviewScope(req) {
 // Cross-entity KPIs, trends and per-person totals for the admin Overview page, limited to the
 // caller's scope (see resolveOverviewScope). Optional ?from=&to= (YYYY-MM-DD) limit everything
 // to items created in that range; the monthly trend covers the 12 months up to `to`.
-// Work pages = tasks.task_count, change pages = issue_assignments.task_count.
+// Page KPIs sum completed Content work by end_date.
 const getOverviewData = async (req, res) => {
     try {
         const scope = await resolveOverviewScope(req);
@@ -7609,22 +7609,38 @@ const getOverviewData = async (req, res) => {
         const issueScope = scopeSql ? ` AND ${scopeSql.issue}` : '';
         const feedbackScope = scopeSql ? ` AND ${scopeSql.feedback}` : '';
 
+        // Match the grids' CU Vertical assignment paths. EXISTS counts each item once.
+        const contentTask = `EXISTS (
+            SELECT 1 FROM task_assignments ta
+            JOIN user_divisions ud ON ud.user_id = ta.user_id
+            JOIN division d ON d.id = ud.division_id
+            WHERE ta.task_id = t.id AND d.title = 'Content'
+        )`;
+        const contentChange = `EXISTS (
+            SELECT 1 FROM issue_user_assignments iua
+            JOIN user_divisions ud ON ud.user_id = iua.user_id
+            JOIN division d ON d.id = ud.division_id
+            WHERE iua.issue_assignment_id = ia.id
+              AND iua.user_id <> COALESCE(ia.requested_by_user_id, 0)
+              AND d.title = 'Content'
+        )`;
+
         const openTask = "t.status NOT IN ('completed', 'cancelled', 'rejected', 'draft')";
         const openIssue = "ia.status NOT IN ('completed', 'cancelled', 'rejected')";
-        const [wrRow, taskRow, issueRow, clientRow, feedbackRow, monthly, byVertical, byTaskType, workload, topClients, peopleRows] = await Promise.all([
+        const [wrRow, taskRow, issueRow, taskPagesRow, changePagesRow, clientRow, feedbackRow, monthly, byVertical, byTaskType, workload, topClients, peopleRows] = await Promise.all([
             select(`SELECT COUNT(*) AS total, ${counts('wr.status', WORK_REQUEST_STATUSES)}
                 FROM work_requests wr WHERE wr.is_deleted = 0${range('wr.created_at')}${wrScope}`),
             select(`SELECT COUNT(*) AS total, ${counts('t.status', TASK_STATUSES)},
                     SUM(CASE WHEN ${openTask} AND DATE(t.deadline) < CURDATE() THEN 1 ELSE 0 END) AS overdue,
                     SUM(CASE WHEN ${openTask} AND DATE(t.deadline) BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN 1 ELSE 0 END) AS due_7_days,
-                    SUM(CASE WHEN t.status = 'completed' AND t.review_stage = 'final_approved' THEN 1 ELSE 0 END) AS final_approved,
-                    SUM(COALESCE(t.task_count, 0)) AS work_pages,
-                    SUM(CASE WHEN t.status = 'completed' THEN COALESCE(t.task_count, 0) ELSE 0 END) AS completed_work_pages
+                    SUM(CASE WHEN t.status = 'completed' AND t.review_stage = 'final_approved' THEN 1 ELSE 0 END) AS final_approved
                 FROM tasks t WHERE t.is_deleted = 0${range('t.created_at')}${taskScope}`),
-            select(`SELECT COUNT(*) AS total, ${counts('ia.status', ISSUE_STATUSES)}, COUNT(DISTINCT ia.task_id) AS tasks_with_changes,
-                    SUM(COALESCE(ia.task_count, 0)) AS change_pages,
-                    SUM(CASE WHEN ia.status = 'completed' THEN COALESCE(ia.task_count, 0) ELSE 0 END) AS completed_change_pages
+            select(`SELECT COUNT(*) AS total, ${counts('ia.status', ISSUE_STATUSES)}, COUNT(DISTINCT ia.task_id) AS tasks_with_changes
                 FROM issue_assignments ia WHERE ia.is_deleted = 0${range('ia.created_at')}${issueScope}`),
+            select(`SELECT SUM(t.task_count) AS pages FROM tasks t
+                WHERE t.is_deleted = 0 AND t.status = 'completed' AND ${contentTask}${range('t.end_date')}${taskScope}`),
+            select(`SELECT SUM(ia.task_count) AS pages FROM issue_assignments ia
+                WHERE ia.is_deleted = 0 AND ia.status = 'completed' AND ${contentChange}${range('ia.end_date')}${issueScope}`),
             select(`SELECT COUNT(DISTINCT wr.user_id) AS clients, COUNT(DISTINCT wr.request_type_id) AS verticals
                 FROM work_requests wr WHERE wr.is_deleted = 0${range('wr.created_at')}${wrScope}`),
             select(`SELECT COUNT(*) AS total, AVG(f.rating_functionality) AS functionality, AVG(f.rating_timeliness) AS timeliness,
@@ -7753,15 +7769,15 @@ const getOverviewData = async (req, res) => {
                     overdue: num(taskRow[0].overdue),
                     due_7_days: num(taskRow[0].due_7_days),
                     final_approved: num(taskRow[0].final_approved),
-                    work_pages: num(taskRow[0].work_pages),
-                    completed_work_pages: num(taskRow[0].completed_work_pages)
+                    work_pages: num(taskPagesRow[0].pages),
+                    completed_work_pages: num(taskPagesRow[0].pages)
                 },
                 changes: {
                     total: num(issueRow[0].total),
                     status_counts: statusCountsFrom(issueRow[0], ISSUE_STATUSES),
                     tasks_with_changes: num(issueRow[0].tasks_with_changes),
-                    change_pages: num(issueRow[0].change_pages),
-                    completed_change_pages: num(issueRow[0].completed_change_pages)
+                    change_pages: num(changePagesRow[0].pages),
+                    completed_change_pages: num(changePagesRow[0].pages)
                 },
                 clients: { total: num(clientRow[0].clients), verticals: num(clientRow[0].verticals) },
                 feedback: {
