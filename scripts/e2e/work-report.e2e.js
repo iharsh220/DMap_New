@@ -195,7 +195,7 @@ const ids = r => (r.body.data || []).map(x => x.id);
         check('manager verticalTeam has only active users', (await sql('SELECT COUNT(*) n FROM users WHERE account_status <> \'active\' AND id IN (?)', [mOpts.verticalTeam.map(u => u.id).concat(0)]))[0].n === 0);
 
         // audit log (work_report_history)
-        const log = async id => sql('SELECT * FROM work_report_history WHERE work_report_id = ? ORDER BY id', [id]);
+        const log = async id => sql('SELECT * FROM work_report_history WHERE report_id = ? ORDER BY id', [id]);
         const la = await log(aId);
         check('log: artist created own entry', la[0] && la[0].action === 'created' && la[0].actor_user_id === ARTIST && la[0].entry_user_id === ARTIST && !la[0].on_behalf && la[0].previous_data === null);
         const byManager = la.find(r => r.action === 'updated' && r.actor_user_id === MANAGER);
@@ -208,6 +208,8 @@ const ids = r => (r.body.data || []).map(x => x.id);
         const lMgr = await log(forArtist.body.data.id);
         check('log: manager created + deleted the team member\'s entry', lMgr.map(r => r.action).join() === 'created,deleted' && lMgr.every(r => r.actor_user_id === MANAGER && r.entry_user_id === ARTIST)
             && JSON.parse(lMgr[1].previous_data).work_name === 'E2E by manager for artist' && lMgr[1].next_data === null);
+        check('log links: live entry rows linked, deleted entry rows NULL but report_id kept',
+            la.every(r => r.work_report_id === aId && r.report_id === aId) && lMgr.every(r => r.work_report_id === null && r.report_id === forArtist.body.data.id));
         const lo = await log(oId);
         check('log: admin deleted the other artist\'s entry', lo.at(-1)?.action === 'deleted' && lo.at(-1).actor_user_id === ADMIN && lo.at(-1).entry_user_id === OTHER_ARTIST);
         const sameSave = await api(ARTIST, 'PUT', R + 'data/' + aId, { ...body, work_name: 'E2E edited by admin', status: 'Completed' });
@@ -230,7 +232,7 @@ const ids = r => (r.body.data || []).map(x => x.id);
     } finally {
         if (created.length) {
             await sql('DELETE FROM work_reports WHERE id IN (?)', [created]);
-            await sql('DELETE FROM work_report_history WHERE work_report_id IN (?)', [created]);
+            await sql('DELETE FROM work_report_history WHERE report_id IN (?)', [created]);
         }
         await done();
     }

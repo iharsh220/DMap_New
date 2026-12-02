@@ -397,7 +397,9 @@ function fieldChanges(before, after) {
 function logEntry(req, action, id, before, after, transaction) {
     const entry = after || before;
     return WorkReportHistory.create({
-        work_report_id: id,
+        report_id: id,
+        // the link to work_reports: a deleted entry no longer exists, so its 'deleted' row has none
+        work_report_id: action === 'deleted' ? null : id,
         action,
         entry_user_id: entry.user_id,
         entry_employee_name: entry.employee_name,

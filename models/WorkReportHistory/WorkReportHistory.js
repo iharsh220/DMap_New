@@ -4,7 +4,10 @@ const { sequelize } = require('../../config/databaseConfig');
 // Audit log of work report entries (migrations/create_work_report_history.sql): one row per
 // add / edit / delete, with whose entry it is, who did it and the data before / after.
 const WorkReportHistory = sequelize.define('WorkReportHistory', {
-    work_report_id: { type: DataTypes.INTEGER, allowNull: false },
+    // the entry id, kept after the entry is deleted
+    report_id: { type: DataTypes.INTEGER, allowNull: false },
+    // link to work_reports.id (FK ON DELETE SET NULL); NULL on the 'deleted' row and once the entry is gone
+    work_report_id: { type: DataTypes.INTEGER, allowNull: true },
     action: { type: DataTypes.ENUM('created', 'updated', 'deleted'), allowNull: false },
     entry_user_id: { type: DataTypes.INTEGER, allowNull: false },
     entry_employee_name: { type: DataTypes.STRING(100), allowNull: true },
