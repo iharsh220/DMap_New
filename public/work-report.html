@@ -47,6 +47,11 @@ document.addEventListener('DOMContentLoaded', async function () {
     // "Team entries" (their team incl. own: add for a team member, edit, delete). Everyone else: own entries only.
     const { admin, manager, statuses } = settings;
     const statusBadge = { Completed: 'completed', Ongoing: 'in_progress', Upcoming: 'pending' };
+    // Work type "Operational": task type from a fixed list (no task type id). Super Admin's vertical
+    // "Operational" (value OP_VERTICAL): no division, any Digilabs employee.
+    const OPERATIONAL = settings.operationalWorkType;
+    const OP_VERTICAL = 'operational';
+    const verticalChoices = admin ? [{ id: OP_VERTICAL, title: OPERATIONAL }, ...settings.divisions] : settings.divisions;
     const EDIT_KEYS = ['vertical', 'employee_name', 'work_name', 'work_type', 'task_type', 'start_date', 'end_date', 'no_of_work', 'status', 'remark'];
     const options = (items, key) => [...new Map(items.map(item => [item.id, item[key]])).entries()]
         .map(([value, label]) => ({ value: String(value), label }));
@@ -116,10 +121,15 @@ document.addEventListener('DOMContentLoaded', async function () {
                 : team ? ['status', 'employee_name', 'start_date', 'end_date'] : ['status', 'start_date', 'end_date'],
             columns: [
                 C('id', 'ID', 'id', { filter: 'range' }),
-                C('vertical', 'Vertical', 'text', admin ? selectFilter('division_id', [...settings.reportDivisions, ...settings.divisions], 'title') : {}),
+                C('vertical', 'Vertical', 'text', admin ? selectFilter('division_id',
+                    [...verticalChoices, ...settings.reportDivisions.map(d => ({ ...d, id: d.id ?? OP_VERTICAL }))], 'title') : {}),
                 C('work_name', 'Work Name', 'longtext'),
-                C('work_type', 'Work Type', 'text'),
-                C('task_type', 'Task Type', 'text', admin ? selectFilter('task_type_id', [...settings.reportTaskTypes, ...settings.taskTypes], 'task_type') : {}),
+                C('work_type', 'Work Type', 'text', { filter: 'select', filterKey: 'work_type', options: settings.workTypes.map(v => ({ value: v, label: v })) }),
+                C('task_type', 'Task Type', 'text', admin ? {
+                    filter: 'select', filterKey: 'task_type',
+                    options: [...new Set([...settings.operationalTaskTypes, ...settings.reportTaskTypes.map(t => t.task_type), ...settings.taskTypes.map(t => t.task_type)])]
+                        .sort((a, b) => a.localeCompare(b)).map(v => ({ value: v, label: v }))
+                } : {}),
                 C('start_date', 'Start Date', 'date'),
                 C('end_date', 'End Date', 'date'),
                 C('no_of_work', 'No of Work (Pages)', 'number'),
@@ -167,7 +177,8 @@ document.addEventListener('DOMContentLoaded', async function () {
             return;
         }
         // a team entry uses the manager's own vertical and its task types
-        const divisionId = row ? row.division_id : forAdmin ? '' : settings.divisions[0]?.id;
+        // Super Admin starts on the Operational vertical (and work type)
+        const divisionId = row ? row.division_id : forAdmin ? OP_VERTICAL : settings.divisions[0]?.id;
         if (!divisionId && !forAdmin) {
             D.toast('You are not assigned to a vertical, so you cannot add report entries. Ask your admin to assign you one.', 'danger', 6000);
             return;
@@ -179,11 +190,12 @@ document.addEventListener('DOMContentLoaded', async function () {
             draft: {
                 user_id: '',
                 division_id: divisionId,
-                vertical: row ? row.vertical : forAdmin ? '' : settings.divisions[0].title,
+                vertical: row ? row.vertical : forAdmin ? OPERATIONAL : settings.divisions[0].title,
                 employee_name: row ? row.employee_name : forTeam || forAdmin ? '' : settings.employeeName,
                 work_name: row?.work_name || '',
-                work_type: row?.work_type || '',
-                task_type_id: row ? String(row.task_type_id) : '',
+                work_type: row?.work_type || (forAdmin ? OPERATIONAL : ''),
+                // an Operational task type has no id: its name is the value
+                task_type_id: row ? String(row.task_type_id ?? row.task_type) : '',
                 start_date: row?.start_date || today(),
                 end_date: row?.end_date || today(),
                 no_of_work: row?.no_of_work ?? '',
@@ -204,11 +216,15 @@ document.addEventListener('DOMContentLoaded', async function () {
         grid.renderTable();
     }
 
-    function taskTypesFor(divisionId) {
+    // task types for the open row: the Operational list for work type Operational, else the vertical's
+    // (every Digilabs task type when there is no vertical, i.e. the Operational vertical)
+    function taskTypesFor(draft) {
+        if (draft.work_type === OPERATIONAL) return settings.operationalTaskTypes.map(name => ({ id: name, task_type: name }));
         const all = (editor.row && settings.editTaskTypes) || settings.taskTypes;
-        const tasks = all.filter(task => Number(task.division_id) === Number(divisionId));
+        const anyVertical = draft.division_id === OP_VERTICAL || draft.division_id === null;
+        const tasks = all.filter(task => anyVertical || Number(task.division_id) === Number(draft.division_id));
         const row = editor.row;
-        if (row && !tasks.some(task => task.id === row.task_type_id)) tasks.push({ id: row.task_type_id, task_type: row.task_type });
+        if (row && row.task_type_id && !tasks.some(task => task.id === row.task_type_id)) tasks.push({ id: row.task_type_id, task_type: row.task_type });
         return tasks;
     }
 
@@ -246,10 +262,10 @@ document.addEventListener('DOMContentLoaded', async function () {
                 // Super Admin picks the vertical first; employee and task type lists follow it
                 const picker = D.multiSelect({
                     placeholder: 'Select vertical', block: true, single: true, search: true,
-                    options: options(settings.divisions, 'title'),
+                    options: options(verticalChoices, 'title'),
                     values: draft.division_id ? [String(draft.division_id)] : [],
                     onChange: values => {
-                        const division = settings.divisions.find(item => String(item.id) === values[0]);
+                        const division = verticalChoices.find(item => String(item.id) === values[0]);
                         Object.assign(draft, {
                             division_id: division ? division.id : '', vertical: division ? division.title : '',
                             user_id: '', employee_name: '', task_type_id: ''
@@ -263,10 +279,11 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
             case 'employee_name': {
                 if (!editor.forTeam && !editor.forAdmin) return staticText(draft.employee_name);
-                const members = editor.forAdmin
-                    ? [...new Map(settings.employees.filter(user => Number(user.division_id) === Number(draft.division_id))
-                        .map(user => [user.id, user])).values()]
-                    : settings.verticalTeam;
+                // Operational vertical: every active user; otherwise the vertical's active members
+                const members = !editor.forAdmin ? settings.verticalTeam
+                    : draft.division_id === OP_VERTICAL ? settings.activeUsers
+                    : [...new Map(settings.employees.filter(user => Number(user.division_id) === Number(draft.division_id))
+                        .map(user => [user.id, user])).values()];
                 const picker = D.multiSelect({
                     placeholder: editor.forAdmin && !draft.division_id ? 'Select a vertical first'
                         : members.length ? (editor.forAdmin ? 'Select employee' : 'Select team member') : 'Nobody in this vertical',
@@ -299,11 +316,14 @@ document.addEventListener('DOMContentLoaded', async function () {
             case 'work_type': {
                 const types = [...settings.workTypes];
                 if (row?.work_type && !types.includes(row.work_type)) types.push(row.work_type);
-                return select('work_type', 'Work Type', types);
+                const el = select('work_type', 'Work Type', types);
+                // the task type list depends on the work type (Operational has its own list)
+                el.addEventListener('change', () => { draft.task_type_id = ''; grid.renderTable(); });
+                return el;
             }
             case 'task_type': {
                 // searchable picker: some verticals have long task type lists
-                const items = options(taskTypesFor(draft.division_id), 'task_type');
+                const items = options(taskTypesFor(draft), 'task_type');
                 const picker = D.multiSelect({
                     placeholder: editor.forAdmin && !draft.division_id ? 'Select a vertical first'
                         : items.length ? 'Select task type' : 'No task types mapped', block: true, single: true, search: true,
@@ -419,6 +439,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         const row = editor.row;
         if (!row) values.division_id = d.division_id;
         if (!row && (editor.forTeam || editor.forAdmin)) values.user_id = d.user_id;
+        if (d.work_type === OPERATIONAL) { values.task_type = d.task_type_id; delete values.task_type_id; }
         const busy = on => {
             button.disabled = on;
             button.innerHTML = '<i class="bi bi-' + (on ? 'arrow-repeat dm-spin' : 'check2') + '"></i>';

@@ -16,6 +16,16 @@
 
 const VERSIONS = [
     {
+        version: '1.14.1',
+        date: '2026-12-03',
+        title: 'Daily Report: Operational work',
+        changes: [
+            { type: 'new', area: 'Admin panel', text: 'Daily Report has a new work type "Operational" for everyone, next to Task and Changes. With Operational the Task Type list is Meeting, MIS Report Creation, PPT Creation, R&D and Coordination.' },
+            { type: 'new', area: 'Admin panel', text: 'For the Super Admin a new entry starts on the vertical "Operational" with work type Operational (both can be changed). With the Operational vertical every active user can be picked as the employee; with work type Task or Changes every Digilabs task type can be picked.' },
+            { type: 'api', area: 'API', text: 'Work report: work_type may be "Operational" (send `task_type` = one of options.operationalTaskTypes instead of task_type_id; task_type_id is saved as NULL). Super Admin may send division_id "operational" (saved as NULL, vertical "Operational"; user_id = any active user). Filters: col_exact division_id ["operational"] = no vertical; col_exact also accepts vertical / work_type / task_type names. GET options adds operationalWorkType, operationalTaskTypes and, for Super Admin, activeUsers. Needs migrations/alter_work_reports_operational.sql (division_id / task_type_id nullable).' }
+        ]
+    },
+    {
         version: '1.14.0',
         date: '2026-12-02',
         title: 'Daily Report: add entries straight in the table, team view for managers',

@@ -13,6 +13,9 @@ const { parseId, parseDateOnly, parsePageCount } = require('../utils/validators'
 // views every entry, edits or deletes any, and adds an entry for anyone: they pick an active Digilabs
 // vertical, then an employee of that vertical and one of its task types. Everyone may export (Excel / CSV)
 // what they can see.
+// Work type 'Operational' (everyone): task type from the fixed OPERATIONAL_TASK_TYPES list (task_type_id NULL).
+// Super Admin also has the vertical 'Operational' (division_id NULL, ANY active user of any department; with
+// work type Task / Changes any Digilabs task type).
 const isAdmin = req => req.user.jobRole?.id === 1;
 const MANAGER_ROLE_IDS = [2, 3];
 const isManager = req => MANAGER_ROLE_IDS.includes(Number(req.user.jobRole?.id));
@@ -27,7 +30,10 @@ const clean = value => typeof value === 'string' ? value.trim() : '';
 const dateOnly = value => /^\d{4}-\d{2}-\d{2}$/.test(clean(value)) ? parseDateOnly(clean(value)) : null;
 const integer = value => ['string', 'number'].includes(typeof value) ? parseId(value) : null;
 
-const workTypes = ['Task', 'Changes'];
+const OPERATIONAL = 'Operational';
+const OPERATIONAL_VERTICAL = 'operational'; // division_id value the Super Admin sends for the Operational vertical
+const workTypes = ['Task', 'Changes', OPERATIONAL];
+const OPERATIONAL_TASK_TYPES = ['Meeting', 'MIS Report Creation', 'PPT Creation', 'R&D', 'Coordination'];
 const DIGILABS_DEPARTMENT_ID = 9;
 
 async function profile(userId, admin) {
@@ -87,23 +93,30 @@ const verticalMembers = (divisionId, exceptUserId) => select(`SELECT DISTINCT u.
       AND NULLIF(TRIM(u.name), '') IS NOT NULL
     ORDER BY u.name, u.id`, { divisionId, exceptUserId });
 
+// Who the Super Admin can add an entry for, per vertical (active users of active Digilabs divisions)
+const digilabsEmployees = () => select(`SELECT DISTINCT u.id, u.name, ud.division_id
+    FROM users u
+    JOIN user_divisions ud ON ud.user_id = u.id
+    JOIN division d ON d.id = ud.division_id
+    WHERE d.department_id = :departmentId AND d.state = 'active' AND u.account_status = 'active'
+      AND NULLIF(TRIM(u.name), '') IS NOT NULL
+    ORDER BY u.name, u.id, ud.division_id`, { departmentId: DIGILABS_DEPARTMENT_ID });
+
+// Every active user (the Super Admin's Operational vertical is open to everyone)
+const activeUsers = () => select(`SELECT id, name FROM users
+    WHERE account_status = 'active' AND NULLIF(TRIM(name), '') IS NOT NULL ORDER BY name, id`);
+
 async function options(req, res) {
     const admin = isAdmin(req);
     const manager = !admin && isManager(req);
     const data = await profile(req.user.id, admin);
     if (admin) {
-        [data.reportDivisions, data.reportEmployees, data.reportTaskTypes, data.employees] = await Promise.all([
+        [data.reportDivisions, data.reportEmployees, data.reportTaskTypes, data.employees, data.activeUsers] = await Promise.all([
             select('SELECT DISTINCT division_id AS id, vertical AS title FROM work_reports ORDER BY title, id'),
             select('SELECT DISTINCT user_id AS id, employee_name AS name FROM work_reports ORDER BY name, id'),
             select('SELECT DISTINCT task_type_id AS id, task_type FROM work_reports ORDER BY task_type, id'),
-            // who an admin can add an entry for, per vertical (active users only)
-            select(`SELECT DISTINCT u.id, u.name, ud.division_id
-                    FROM users u
-                    JOIN user_divisions ud ON ud.user_id = u.id
-                    JOIN division d ON d.id = ud.division_id
-                    WHERE d.department_id = :departmentId AND d.state = 'active' AND u.account_status = 'active'
-                      AND NULLIF(TRIM(u.name), '') IS NOT NULL
-                    ORDER BY u.name, u.id, ud.division_id`, { departmentId: DIGILABS_DEPARTMENT_ID })
+            digilabsEmployees(),
+            activeUsers()
         ]);
     }
     if (manager) {
@@ -114,7 +127,8 @@ async function options(req, res) {
             data.divisions.length ? verticalMembers(data.divisions[0].id, req.user.id) : []
         ]);
     }
-    res.json({ success: true, data: { ...data, userId: req.user.id, admin, manager, statuses, workTypes } });
+    res.json({ success: true, data: { ...data, userId: req.user.id, admin, manager, statuses, workTypes,
+        operationalWorkType: OPERATIONAL, operationalTaskTypes: OPERATIONAL_TASK_TYPES } });
 }
 
 const contains = (field, value) => sequelize.where(
@@ -145,9 +159,19 @@ function gridFilters(query) {
     for (const field of ['division_id', 'user_id', 'task_type_id', 'status']) {
         if (exact[field] === undefined) continue;
         if (!Array.isArray(exact[field])) return null;
-        const values = exact[field].map(value => field === 'status' ? (statuses.includes(value) ? value : null) : integer(value));
+        // the Operational vertical has no division: division_id 'operational' = NULL
+        const noDivision = field === 'division_id' && exact[field].includes(OPERATIONAL_VERTICAL);
+        const values = exact[field].filter(value => !(noDivision && value === OPERATIONAL_VERTICAL))
+            .map(value => field === 'status' ? (statuses.includes(value) ? value : null) : integer(value));
         if (values.some(value => value === null)) return null;
-        if (values.length) conditions.push({ [field]: { [Op.in]: values } });
+        if (noDivision) conditions.push({ [Op.or]: [{ division_id: null }, ...(values.length ? [{ division_id: { [Op.in]: values } }] : [])] });
+        else if (values.length) conditions.push({ [field]: { [Op.in]: values } });
+    }
+    // exact text filters (task type names include the Operational ones, which have no id)
+    for (const field of ['vertical', 'work_type', 'task_type']) {
+        if (exact[field] === undefined) continue;
+        if (!Array.isArray(exact[field]) || exact[field].some(value => typeof value !== 'string' || value.length > 100)) return null;
+        if (exact[field].length) conditions.push({ [field]: { [Op.in]: exact[field] } });
     }
     for (const field of ['id', 'no_of_work', 'start_date', 'end_date', 'created_at', 'updated_at']) {
         const range = ranges[field];
@@ -274,28 +298,37 @@ async function save(req, res) {
     const end_date = dateOnly(input.end_date);
     const no_of_work = ['number', 'string'].includes(typeof input.no_of_work) ? parsePageCount(input.no_of_work) : null;
     const status = input.status;
-    const division_id = existing ? existing.division_id : integer(input.division_id);
-    const task_type_id = integer(input.task_type_id);
+    const operational = work_type === OPERATIONAL;
+    // the vertical: kept on edit; NULL = the Super Admin's Operational vertical
+    const sentNoDivision = input.division_id === OPERATIONAL_VERTICAL || input.division_id === null;
+    const division_id = existing ? existing.division_id : (admin && sentNoDivision ? null : integer(input.division_id));
+    const divisionOk = division_id !== null ? Boolean(division_id) : Boolean(existing || admin);
+    const task_type_id = operational ? null : integer(input.task_type_id);
+    const operationalTask = operational ? OPERATIONAL_TASK_TYPES.find(name => name === clean(input.task_type)) : null;
     const validWorkType = workTypes.includes(work_type) || (existing && work_type === existing.work_type);
     if (!work_name || work_name.length > 4000 || !validWorkType ||
         remark.length > 4000 || !start_date || !end_date || !no_of_work ||
-        !statuses.includes(status) || !division_id || !task_type_id) {
+        !statuses.includes(status) || !divisionOk || !(operational ? operationalTask : task_type_id)) {
         return res.status(400).json({ success: false, error: 'Fill in all report fields with valid values' });
     }
     if (end_date < start_date) {
         return res.status(400).json({ success: false, error: 'End date cannot be before start date' });
     }
-    if (existing && input.division_id !== undefined && integer(input.division_id) !== existing.division_id) {
+    if (existing && input.division_id !== undefined
+        && (sentNoDivision ? null : integer(input.division_id)) !== existing.division_id) {
         return res.status(400).json({ success: false, error: 'The vertical of an existing report cannot be changed' });
     }
+    // a non-Operational task type must be mapped to the entry's vertical (any Digilabs one without a vertical)
+    const findTask = taskTypes => taskTypes.find(t => t.id === task_type_id && (division_id === null || t.division_id === division_id));
 
     let identity;
     if (existing) {
         // vertical and employee stay as saved; only a changed task type is looked up again
         identity = { vertical: existing.vertical, task_type: existing.task_type, employee_name: existing.employee_name };
-        if (existing.task_type_id !== task_type_id) {
-            const { taskTypes } = await profile(req.user.id, true); // checked against the entry's own vertical below
-            const task = taskTypes.find(t => t.division_id === division_id && t.id === task_type_id);
+        if (operational) {
+            identity.task_type = operationalTask;
+        } else if (existing.task_type_id !== task_type_id) {
+            const task = findTask((await profile(req.user.id, true)).taskTypes); // Digilabs task types of the entry's vertical
             if (!task) {
                 return res.status(400).json({ success: false, error: 'Select a task type mapped to the report vertical' });
             }
@@ -305,14 +338,15 @@ async function save(req, res) {
         // the caller's vertical and task types (also for a manager's entry for a team member);
         // Super Admin: any active Digilabs vertical and its task types
         const { employeeName, divisions, taskTypes } = await profile(req.user.id, admin);
-        const division = divisions.find(d => d.id === division_id);
-        const task = taskTypes.find(t => t.division_id === division_id && t.id === task_type_id);
+        const division = division_id === null ? { title: OPERATIONAL } : divisions.find(d => d.id === division_id);
+        const task = operational ? { task_type: operationalTask } : findTask(taskTypes);
         if (!division || !task || (ownerId === req.user.id && !employeeName)) {
             return res.status(400).json({ success: false, error: 'Select a valid employee and a task type mapped to the report vertical' });
         }
         let employee_name = employeeName;
         if (ownerId !== req.user.id) {
-            const member = (await verticalMembers(division_id, req.user.id)).find(user => user.id === ownerId);
+            const members = division_id === null ? await activeUsers() : await verticalMembers(division_id, req.user.id);
+            const member = members.find(user => user.id === ownerId);
             if (!member) {
                 return res.status(400).json({ success: false, error: admin
                     ? 'Select an employee of the selected vertical' : 'This team member does not belong to your vertical' });

@@ -3175,7 +3175,6 @@ const getUserTask = async (req, res) => {
     try {
         const manager_id = req.user.id;
         const user_id = parseInt(req.params.user_id, 10);
-        const { status } = req.query; // Optional status query parameter
 
         if (isNaN(user_id)) {
             return res.status(400).json({ success: false, error: 'Invalid user ID' });
@@ -3232,214 +3231,241 @@ const getUserTask = async (req, res) => {
             return res.status(403).json({ success: false, error: 'User is not assigned to you' });
         }
 
-        // Build where condition for tasks
-        let taskWhereCondition = { is_deleted: 0 };
+        const { deadline, review, review_stages, assigned_to, sort } = req.query;
+        const {
+            status = req.query.status,
+            user_name, username, assigned_to: assignedToFilter, assinged_to,
+            deadline: deadlineFilter, review: reviewFilter, review_stages: reviewStagesFilter,
+            ...otherFilters
+        } = req.filters || {};
+        const parseValues = value => [].concat(value ?? []).flatMap(item => String(item).split(',')).map(item => item.trim());
+        const statuses = parseValues(status).filter(Boolean);
+        const reviews = parseValues(review ?? reviewFilter);
+        const reviewStages = parseValues(review_stages ?? reviewStagesFilter);
+        const taskStatuses = ['pending', 'accepted', 'assigned', 'in_progress', 'completed', 'rejected', 'deferred', 'cancelled'];
+        const issueStatuses = ['m_pending', 'u_pending', 'm_accepted', 'u_accepted', 'in_progress', 'completed', 'rejected', 'on_hold', 'cancelled'];
+        const issueStatusAliases = { pending: 'u_pending', accepted: 'u_accepted' };
+        const toFilter = values => values.length === 1 ? values[0] : { [Op.in]: values };
 
-        // Apply status filter from query parameter if provided
-        if (status) {
-            const statusArray = status.split(',').map(s => s.trim());
-
-            const validStatuses = ['pending', 'accepted', 'in_progress', 'completed'];
-            const invalidStatuses = statusArray.filter(s => !validStatuses.includes(s));
-
-            if (invalidStatuses.length > 0) {
+        for (const [label, values, valid] of [
+            ['status', statuses, [...new Set([...taskStatuses, ...issueStatuses, 'overdue'])]],
+            ['review', reviews, ['pending', 'approved', 'change_request']],
+            ['review_stage', reviewStages, ['not_started', 'manager_review', 'pm_review', 'change_requested', 'final_approved']]
+        ]) {
+            const invalid = values.filter(value => !valid.includes(value));
+            if (invalid.length) {
                 return res.status(400).json({
                     success: false,
-                    error: `Invalid status values: ${invalidStatuses.join(', ')}. Valid values are: ${validStatuses.join(', ')}`
+                    error: `Invalid ${label} values: ${invalid.join(', ')}. Valid values are: ${valid.join(', ')}`
                 });
             }
-
-            if (statusArray.length > 1) {
-                taskWhereCondition.status = { [Op.in]: statusArray };
-            } else {
-                taskWhereCondition.status = statusArray[0];
-            }
         }
 
-        // Apply filters from middleware (only if explicitly provided)
-        if (req.filters && Object.keys(req.filters).length > 0) {
-            // Handle status from req.filters if provided
-            if (req.filters.status) {
-                let statusFilter = req.filters.status;
-                if (typeof statusFilter === 'string') {
-                    statusFilter = statusFilter.split(',').map(s => s.trim());
-                } else if (!Array.isArray(statusFilter)) {
-                    statusFilter = [statusFilter];
-                }
-                if (statusFilter.length > 0) {
-                    taskWhereCondition.status = { [Op.in]: statusFilter };
-                }
+        let deadlineCondition;
+        const requestedDeadline = deadline ?? deadlineFilter;
+        if (requestedDeadline === 'null') {
+            deadlineCondition = null;
+        } else if (requestedDeadline) {
+            const date = new Date(requestedDeadline);
+            if (Number.isNaN(date.getTime())) {
+                return res.status(400).json({ success: false, error: 'Invalid deadline format. Use YYYY-MM-DD format.' });
             }
-            // Apply other filters
-            const { status: _, ...otherFilters } = req.filters;
-            taskWhereCondition = { ...taskWhereCondition, ...pickModelFilters(Tasks, otherFilters) };
+            const start = new Date(date);
+            const end = new Date(date);
+            start.setHours(0, 0, 0, 0);
+            end.setHours(23, 59, 59, 999);
+            deadlineCondition = { [Op.between]: [start, end] };
         }
 
-        // Only add intimate_team = 1 filter when status filter is applied
-        // This ensures all tasks are shown by default, and filtered when status is specified
-        const hasStatusFilter = status || (req.filters && req.filters.status);
-        if (hasStatusFilter) {
-            // Only apply intimate_team filter when status is explicitly provided
-            if (!taskWhereCondition.status ||
-                (taskWhereCondition.status !== 'completed' &&
-                    !(taskWhereCondition.status && taskWhereCondition.status[Op.in] && taskWhereCondition.status[Op.in].includes('completed')))) {
-                taskWhereCondition.intimate_team = 1;
-            }
+        const projectConditions = {};
+        if (otherFilters.work_request_id !== undefined) {
+            projectConditions.work_request_id = otherFilters.work_request_id;
         }
-
-        const tasks = await TaskAssignments.findAll({
-            where: { user_id: user_id },
-            include: [
-                {
-                    model: Tasks,
-                    where: taskWhereCondition,
-                    include: [
-                        {
-                            model: RequestType,
-                            attributes: ['id', 'request_type', 'description']
-                        },
-                        {
-                            model: TaskType,
-                            attributes: ['id', 'task_type', 'description']
-                        },
-                        {
-                            model: WorkRequests,
-                            attributes: ['id', 'project_name', 'brand', 'status']
-                        },
-                        {
-                            model: IssueAssignments,
-                            as: 'issueAssignments',
-                            // Don't filter by intimate_team by default - show all issues
-                            required: false,
-                            include: [
-                                {
-                                    model: IssueAssignmentTypes,
-                                    as: 'issueTypeLinks',
-                                    include: [
-                                        {
-                                            model: IssueRegister,
-                                            as: 'issueRegister'
-                                        }
-                                    ]
-                                },
-                                {
-                                    model: User,
-                                    as: 'requester',
-                                    attributes: ['id', 'name', 'email']
-                                }
-                            ]
-                        }
-                    ],
-                    attributes: ['id', 'task_name', 'description', 'request_type_id', 'task_type_id', 'work_request_id', 'deadline', 'status', 'version', 'assignment_type', 'intimate_team', 'intimate_client', 'task_count', 'link', 'start_date', 'end_date', 'review', 'review_stage', 'created_at', 'updated_at']
-                }
-            ],
-            attributes: ['id'],
-            // Explicit order keeps pages stable (no rows repeated or skipped between pages)
-            order: [['id', 'ASC']],
-            limit: req.pagination.limit,
-            offset: req.pagination.offset
-        });
-
-
-        // If no tasks found, try a simpler query to check if assignments exist
-        if (tasks.length === 0) {
-            const simpleAssignments = await TaskAssignments.findAll({
-                where: { user_id: user_id },
-                attributes: ['id', 'task_id']
+        if ((assigned_to ?? assignedToFilter ?? assinged_to) === 'self') {
+            const managedProjects = await WorkRequestManagers.findAll({
+                where: { manager_id: user_id },
+                attributes: ['work_request_id'],
+                raw: true
             });
-
-
-            if (simpleAssignments.length > 0) {
-                const taskIds = simpleAssignments.map(sa => sa.task_id);
-                const directTasks = await Tasks.findAll({
-                    where: { id: taskIds },
-                    attributes: ['id', 'task_name', 'status']
-                });
-            }
+            projectConditions[Op.and] = [
+                { work_request_id: { [Op.in]: managedProjects.map(project => project.work_request_id) } }
+            ];
         }
 
-        // Format the response
+        const { term, fields } = req.search || { term: '', fields: [] };
+        const searchMatch = { [Op.like]: `%${term}%` };
+        const searchRequester = term && fields.some(field => ['user_name', 'username'].includes(field));
+        let matchingProjectIds = [];
+        if (searchRequester) {
+            const matchingUsers = await User.findAll({
+                where: { name: searchMatch },
+                attributes: ['id'],
+                raw: true
+            });
+            const projects = await WorkRequests.findAll({
+                where: { user_id: { [Op.in]: matchingUsers.map(requester => requester.id) } },
+                attributes: ['id'],
+                raw: true
+            });
+            matchingProjectIds = projects.map(project => project.id);
+        }
 
-        const formattedTasks = tasks.map(task => {
-            // Check the actual structure of the task object
-
-            // Based on the error, the task object might be the TaskAssignments directly
-            // Let's try to access it differently
-            let taskData = null;
-
-            // Try different ways to access the task data
-            if (task.Tasks) {
-                // Original way
-                taskData = task.Tasks;
-            } else if (task.task) {
-                // Alternative way
-                taskData = task.task;
-            } else if (task.Task) {
-                // Another alternative way
-                taskData = task.Task;
-            } else {
-                // If no task data found, this might be just the assignment
-                console.error('No task data found in assignment:', task);
-                return null;
+        const overdue = statuses.includes('overdue');
+        const overdueBefore = new Date();
+        const buildWhere = (model, validStatuses, statusAliases = {}) => {
+            const where = { is_deleted: 0, ...pickModelFilters(model, otherFilters) };
+            if (!reviews.length && !reviewStages.length) {
+                where[Op.not] = [{ review: 'approved', review_stage: 'final_approved' }];
             }
 
-            return {
-                id: taskData.id,
-                task_name: taskData.task_name,
-                description: taskData.description,
-                deadline: taskData.deadline,
-                status: taskData.status,
-                requestType: taskData.RequestType ? {
-                    id: taskData.RequestType.id,
-                    request_type: taskData.RequestType.request_type,
-                    description: taskData.RequestType.description
-                } : null,
-                taskType: taskData.TaskType ? {
-                    id: taskData.TaskType.id,
-                    task_type: taskData.TaskType.task_type,
-                    description: taskData.TaskType.description
-                } : null,
-                // Sequelize names the association `WorkRequest` (singular); `WorkRequests` was always undefined
-                workRequest: (taskData.WorkRequest || taskData.WorkRequests) ? {
-                    id: (taskData.WorkRequest || taskData.WorkRequests).id,
-                    project_name: (taskData.WorkRequest || taskData.WorkRequests).project_name,
-                    brand: (taskData.WorkRequest || taskData.WorkRequests).brand,
-                    status: (taskData.WorkRequest || taskData.WorkRequests).status
-                } : null,
-                issues: taskData.issueAssignments && taskData.issueAssignments.length > 0
-                    ? taskData.issueAssignments.map(issue => ({
-                        id: issue.id,
-                        issue_id: issue.issue_id,
-                        version: issue.version,
-                        description: issue.description,
-                        status: issue.status,
-                        deadline: issue.deadline,
-                        requester: issue.requester ? {
-                            id: issue.requester.id,
-                            name: issue.requester.name,
-                            email: issue.requester.email
-                        } : null,
-                        issue_types: issue.issueTypeLinks && issue.issueTypeLinks.length > 0
-                            ? issue.issueTypeLinks.map(itl => ({
-                                id: itl.id,
-                                change_issue_type: itl.issueRegister?.change_issue_type,
-                                description: itl.issueRegister?.description
-                            }))
-                            : []
-                    }))
-                    : []
-            };
-        }).filter(task => task !== null);
+            const matchingStatuses = statuses.map(value => statusAliases[value] ?? value)
+                .filter(value => validStatuses.includes(value));
+            if (overdue) {
+                where.deadline = { [Op.lt]: overdueBefore };
+                where.status = { [Op.notIn]: ['completed', 'cancelled'] };
+                where.review = { [Op.ne]: 'approved' };
+                where.review_stage = { [Op.ne]: 'final_approved' };
+                where[Op.and] = [{
+                    [Op.or]: [
+                        { review: { [Op.ne]: 'change_request' } },
+                        { review_stage: { [Op.ne]: 'pm_review' } }
+                    ]
+                }];
+            } else if (statuses.length) {
+                where.status = toFilter(matchingStatuses);
+                if (model === Tasks && statuses.length === 1 && statuses[0] === 'pending') {
+                    where.intimate_team = 1;
+                }
+            }
+
+            if (reviews.length) where.review = toFilter(reviews);
+            if (reviewStages.length) where.review_stage = toFilter(reviewStages);
+            if (deadlineCondition !== undefined) where.deadline = deadlineCondition;
+
+            if (term && fields.length) {
+                const searchFields = pickModelFields(model, fields)
+                    .filter(field => !['deadline', 'created_at', 'updated_at'].includes(field));
+                const searchConditions = searchFields.map(field => ({ [field]: searchMatch }));
+                if (model === IssueAssignments && fields.includes('task_name')) {
+                    searchConditions.push({ '$task.task_name$': searchMatch });
+                }
+                if (searchRequester) {
+                    const projectField = model === Tasks ? 'work_request_id' : '$task.work_request_id$';
+                    searchConditions.push({ [projectField]: { [Op.in]: matchingProjectIds } });
+                }
+                if (searchConditions.length) where[Op.or] = searchConditions;
+            }
+            return where;
+        };
+
+        const [taskLinks, issueLinks] = await Promise.all([
+            TaskAssignments.findAll({ where: { user_id }, attributes: ['task_id'], raw: true }),
+            IssueUserAssignments.findAll({ where: { user_id }, attributes: ['issue_assignment_id'], raw: true })
+        ]);
+
+        const sortDirection = String(sort || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+        const order = [['deadline', sortDirection], ['notification_alert', 'DESC'], ['id', sortDirection]];
+        const { limit, offset } = req.pagination;
+        const pageOptions = limit === -1 ? {} : { limit, offset };
+
+        const taskIncludes = () => [
+            { model: RequestType, attributes: ['id', 'request_type', 'description'] },
+            { model: TaskType, attributes: ['id', 'task_type', 'description'] },
+            { model: WorkRequests, attributes: ['id', 'project_name', 'brand', 'status'] }
+        ];
+        const issueIncludes = () => [
+            {
+                model: IssueAssignmentTypes,
+                as: 'issueTypeLinks',
+                separate: true,
+                include: [{ model: IssueRegister, as: 'issueRegister' }]
+            },
+            { model: User, as: 'requester', attributes: ['id', 'name', 'email'] }
+        ];
+
+        const taskWhere = buildWhere(Tasks, taskStatuses);
+        // Keep the managed-project condition alongside the overdue and search conditions.
+        if (projectConditions[Op.and]) {
+            taskWhere[Op.and] = [...(taskWhere[Op.and] || []), ...projectConditions[Op.and]];
+        }
+        const [tasks, issues] = await Promise.all([
+            Tasks.findAll({
+                where: { ...taskWhere, id: { [Op.in]: taskLinks.map(link => link.task_id) } },
+                include: [
+                    ...taskIncludes(),
+                    {
+                        model: IssueAssignments,
+                        as: 'issueAssignments',
+                        separate: true,
+                        where: { is_deleted: 0 },
+                        include: issueIncludes()
+                    }
+                ],
+                order,
+                ...pageOptions
+            }),
+            IssueAssignments.findAll({
+                where: {
+                    ...buildWhere(IssueAssignments, issueStatuses, issueStatusAliases),
+                    id: { [Op.in]: issueLinks.map(link => link.issue_assignment_id) }
+                },
+                include: [
+                    {
+                        model: Tasks,
+                        as: 'task',
+                        required: true,
+                        where: { is_deleted: 0, ...projectConditions },
+                        include: taskIncludes()
+                    },
+                    ...issueIncludes()
+                ],
+                order,
+                ...pageOptions
+            })
+        ]);
+
+        const formatTask = task => ({
+            id: task.id,
+            task_name: task.task_name,
+            description: task.description,
+            deadline: task.deadline,
+            status: task.status,
+            requestType: task.RequestType ?? null,
+            taskType: task.TaskType ?? null,
+            workRequest: task.WorkRequest ?? null
+        });
+        const formatIssue = issue => ({
+            id: issue.id,
+            issue_id: issue.issue_id,
+            version: issue.version,
+            description: issue.description,
+            status: issue.status,
+            deadline: issue.deadline,
+            requester: issue.requester ?? null,
+            issue_types: (issue.issueTypeLinks || []).map(link => ({
+                id: link.id,
+                change_issue_type: link.issueRegister?.change_issue_type,
+                description: link.issueRegister?.description
+            }))
+        });
 
         res.json({
             success: true,
             data: {
-                user: {
-                    id: user.id,
-                    name: user.name,
-                    email: user.email
-                },
-                tasks: formattedTasks
+                user: { id: user.id, name: user.name, email: user.email },
+                tasks: tasks.map(task => ({
+                    ...formatTask(task),
+                    issues: (task.issueAssignments || []).map(formatIssue)
+                })),
+                issues: issues.map(issue => ({
+                    ...formatIssue(issue),
+                    task_id: issue.task_id,
+                    start_date: issue.start_date,
+                    end_date: issue.end_date,
+                    review: issue.review,
+                    review_stage: issue.review_stage,
+                    task: formatTask(issue.task)
+                }))
             },
             pagination: req.pagination,
             message: 'User tasks retrieved successfully'

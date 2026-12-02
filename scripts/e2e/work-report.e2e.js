@@ -137,6 +137,51 @@ const ids = r => (r.body.data || []).map(x => x.id);
         const d4 = await api(MANAGER, 'DELETE', R + 'data/' + mId);
         check('manager deletes own entry', d4.status === 200);
 
+        // Operational work type (everyone) and Operational vertical (Super Admin)
+        check('options: work types incl. Operational + its task types', JSON.stringify(aOpts.workTypes) === '["Task","Changes","Operational"]'
+            && JSON.stringify(aOpts.operationalTaskTypes) === '["Meeting","MIS Report Creation","PPT Creation","R&D","Coordination"]');
+        const opBody = { ...(await entry(ARTIST)), work_type: 'Operational', task_type: 'R&D', work_name: 'E2E operational by artist' };
+        delete opBody.task_type_id;
+        const op1 = await api(ARTIST, 'POST', R + 'data', opBody);
+        if (op1.body?.data?.id) created.push(op1.body.data.id);
+        check('artist adds an Operational entry (own vertical, task type R&D, no task type id)', op1.status === 201
+            && op1.body.data.task_type === 'R&D' && op1.body.data.task_type_id === null && op1.body.data.division_id === aOpts.divisions[0].id, op1.status);
+        const opBad = await api(ARTIST, 'POST', R + 'data', { ...opBody, task_type: 'Brochure' });
+        check('Operational with a task type outside the list → 400', opBad.status === 400, opBad.status);
+        const opVert = await api(ARTIST, 'POST', R + 'data', { ...opBody, division_id: 'operational' });
+        if (opVert.body?.data?.id) created.push(opVert.body.data.id);
+        check('non-admin cannot use the Operational vertical (400)', opVert.status === 400, opVert.status);
+        const opMgr = await api(MANAGER, 'POST', R + 'data', { ...opBody, division_id: mOpts.divisions[0].id, user_id: ARTIST, task_type: 'Meeting' });
+        if (opMgr.body?.data?.id) created.push(opMgr.body.data.id);
+        check('manager adds an Operational entry for a team member', opMgr.status === 201 && opMgr.body.data.user_id === ARTIST && opMgr.body.data.task_type === 'Meeting', opMgr.status);
+        const adOp = await api(ADMIN, 'POST', R + 'data', { ...opBody, division_id: 'operational', user_id: OTHER_ARTIST, task_type: 'Coordination' });
+        if (adOp.body?.data?.id) created.push(adOp.body.data.id);
+        check('Super Admin: Operational vertical + work type, any Digilabs employee', adOp.status === 201 && adOp.body.data.division_id === null
+            && adOp.body.data.vertical === 'Operational' && adOp.body.data.user_id === OTHER_ARTIST && adOp.body.data.task_type === 'Coordination', adOp.status);
+        const outsider = (await sql(`SELECT u.id FROM users u WHERE u.account_status = 'active' AND u.department_id <> 9 AND u.id <> 1
+            AND NULLIF(TRIM(u.name), '') IS NOT NULL ORDER BY u.id LIMIT 1`))[0].id;
+        check('admin options: activeUsers = every active user', adOpts.activeUsers.some(u => u.id === outsider)
+            && (await sql("SELECT COUNT(*) n FROM users WHERE account_status = 'active' AND NULLIF(TRIM(name), '') IS NOT NULL"))[0].n === adOpts.activeUsers.length);
+        const adOut = await api(ADMIN, 'POST', R + 'data', { ...opBody, division_id: 'operational', user_id: outsider, task_type: 'Meeting' });
+        if (adOut.body?.data?.id) created.push(adOut.body.data.id);
+        check('Super Admin: Operational vertical for an active user outside Digilabs', adOut.status === 201 && adOut.body.data.user_id === outsider, adOut.status);
+        const inactiveAny = (await sql("SELECT id FROM users WHERE account_status <> 'active' LIMIT 1"))[0];
+        if (inactiveAny) {
+            const adIn = await api(ADMIN, 'POST', R + 'data', { ...opBody, division_id: 'operational', user_id: inactiveAny.id, task_type: 'Meeting' });
+            if (adIn.body?.data?.id) created.push(adIn.body.data.id);
+            check('Super Admin: Operational vertical refuses an inactive user (400)', adIn.status === 400, adIn.status);
+        }
+        const anyTask = adOpts.taskTypes.find(t => t.division_id !== artistDivision);
+        const adOpTask = await api(ADMIN, 'POST', R + 'data', { ...adminBody, division_id: 'operational', user_id: ARTIST, work_type: 'Task', task_type_id: anyTask.id });
+        if (adOpTask.body?.data?.id) created.push(adOpTask.body.data.id);
+        check('Super Admin: Operational vertical + work type Task, any Digilabs task type', adOpTask.status === 201 && adOpTask.body.data.division_id === null && adOpTask.body.data.task_type_id === anyTask.id, adOpTask.status);
+        const opEdit = await api(ARTIST, 'PUT', R + 'data/' + op1.body.data.id, { ...opBody, division_id: undefined, work_type: 'Task', task_type_id: (await entry(ARTIST)).task_type_id });
+        check('owner switches an Operational entry to Task', opEdit.status === 200 && (await sql('SELECT task_type_id FROM work_reports WHERE id = ?', [op1.body.data.id]))[0].task_type_id !== null, opEdit.status);
+        const fOp = await api(ADMIN, 'GET', R + 'data?limit=-1&col_exact=' + encodeURIComponent(JSON.stringify({ division_id: ['operational'] })));
+        check('filter vertical = Operational → only entries without a vertical', fOp.status === 200 && ids(fOp).includes(adOp.body.data.id) && fOp.body.data.every(r => r.division_id === null));
+        const fTask = await api(ADMIN, 'GET', R + 'data?limit=-1&col_exact=' + encodeURIComponent(JSON.stringify({ task_type: ['Meeting'], work_type: ['Operational'] })));
+        check('filter task type / work type by name', fTask.status === 200 && ids(fTask).includes(opMgr.body.data.id) && fTask.body.data.every(r => r.task_type === 'Meeting' && r.work_type === 'Operational'));
+
         // inactive users are never offered and no entry can be added for them
         const inactive = (await sql(`SELECT u.id, ud.division_id FROM users u JOIN user_divisions ud ON ud.user_id = u.id
             JOIN division d ON d.id = ud.division_id WHERE u.account_status <> 'active' AND d.department_id = 9 LIMIT 1`))[0];
