@@ -13,7 +13,7 @@ const { getAdminData, getAllFeedback, getClientsData,getTaskDetailsData, getTask
 // Every admin API call needs a valid access token. Only the HTML pages, their shared
 // CSS/JS and the upload progress streams (EventSource cannot send headers; they are
 // keyed by a random job id) are served without one.
-const PUBLIC_ADMIN_GET_PATHS = /^\/admin\/(login|overview|master-data|whats-new|clients|projectsdetails|taskdetails|issuedetails|workrequesttasks|powerbi|leaves|master-card|feedback|reports|generate-report|dmap-theme\.css|admin-app\.js)$|^\/admin\/(leaves|master-card)\/upload\/progress\/[^/]+$/;
+const PUBLIC_ADMIN_GET_PATHS = /^\/admin\/(login|overview|master-data|whats-new|clients|projectsdetails|taskdetails|issuedetails|workrequesttasks|powerbi|leaves|master-card|feedback|reports|work-report|generate-report|dmap-theme\.css|admin-app\.js)$|^\/admin\/(leaves|master-card)\/upload\/progress\/[^/]+$/;
 
 // Power BI / reporting feeds: these three read-only data endpoints work without a token,
 // while still running authenticateToken when an Authorization header is sent (so Super Admin
@@ -205,20 +205,21 @@ router.post('/admin/reports/generate', reportAccess, generateReport);
 router.get('/admin/reports/download', reportAccess, downloadReport);
 router.get('/admin/reports/img', reportAccess, highlightImage);
 
-router.get('/admin/generate-report', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public', 'generate-report.html'));
+// Work report: any logged-in user adds / edits / deletes their own entries; managers (roles 2, 3) also
+// view, add, edit and delete their team's (?view=team, incl. their own); Super Admin views, adds (for anyone,
+// picking the vertical), edits and deletes every entry. Export (Excel) returns only what the caller can see.
+// The controller enforces these rules.
+router.get('/admin/work-report', (req, res) => {
+    res.sendFile(path.join(__dirname, '..', 'public', 'work-report.html'));
 });
+router.get('/admin/generate-report', (req, res) => res.redirect(301, 'work-report')); // old name
 const reportHandler = handler => (req, res, next) => handler(req, res).catch(next);
-const reportContributor = (req, res, next) => {
-    if (req.user.jobRole?.id === 1) return res.status(403).json({ success: false, error: 'Access denied' });
-    next();
-};
-router.get('/admin/generate-report/options', reportHandler(workReports.options));
-router.get('/admin/generate-report/data', reportHandler(workReports.list));
-router.get('/admin/generate-report/export', adminOnly, reportHandler(workReports.exportExcel));
-router.post('/admin/generate-report/data', reportHandler(workReports.save));
-router.put('/admin/generate-report/data/:id', reportContributor, reportHandler(workReports.save));
-router.delete('/admin/generate-report/data/:id', reportContributor, reportHandler(workReports.remove));
+router.get('/admin/work-report/options', reportHandler(workReports.options));
+router.get('/admin/work-report/data', reportHandler(workReports.list));
+router.get('/admin/work-report/export', reportHandler(workReports.exportExcel));
+router.post('/admin/work-report/data', reportHandler(workReports.save));
+router.put('/admin/work-report/data/:id', reportHandler(workReports.save));
+router.delete('/admin/work-report/data/:id', reportHandler(workReports.remove));
 
 // Serve feedback HTML
 router.get('/admin/feedback', (req, res) => {

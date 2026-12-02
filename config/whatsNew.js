@@ -16,6 +16,21 @@
 
 const VERSIONS = [
     {
+        version: '1.14.0',
+        date: '2026-12-02',
+        title: 'Daily Report: add entries straight in the table, team view for managers',
+        changes: [
+            { type: 'improved', area: 'Admin panel', text: '"Generate Report" is now called "Daily Report" (Reports section). The old link still works.' },
+            { type: 'improved', area: 'Admin panel', text: 'Add a report entry with the + button at the top of the Actions column: a new row opens right in the table where you fill in the work, task type, dates, pages, status and remark, then save with the tick (or Enter). Editing an entry also happens in its own row. Escape or the cross cancels.' },
+            { type: 'new', area: 'Admin panel', text: 'Creative Managers and Leads have two tabs: "My entries" (add, edit and delete your own) and "Team entries" (your team\'s entries and your own, with a filter per person). In Team entries you can add an entry for a member of your team (it uses your vertical and its task types; pick the person in Employee Name) and edit or delete your team\'s entries.' },
+            { type: 'improved', area: 'Admin panel', text: 'The Task Type field has a search box, so long lists are easy to pick from.' },
+            { type: 'improved', area: 'Admin panel', text: 'Everyone can download their entries (and managers their team\'s) as Excel or CSV with the Export button.' },
+            { type: 'improved', area: 'Admin panel', text: 'The Super Admin sees every entry, can edit or delete any of them, and can add an entry for anyone: pick the vertical first, then the employee and the task type of that vertical.' },
+            { type: 'new', area: 'Admin panel', text: 'Every work report entry that is added, changed or deleted is logged: whose entry it is, who made the change (name and role), when, and what changed.' },
+            { type: 'api', area: 'API', text: 'Work report endpoints moved from /datatable/admin/generate-report/* to /datatable/admin/work-report/* (options, data, data/:id, export; the old page URL redirects). GET data?view=team (roles 2, 3 only, 403 otherwise) lists the entries of the caller and of users sharing one of the caller\'s divisions, optional user_id of a team member. POST data: Super Admin must send user_id (an employee of the chosen division_id, any active Digilabs vertical); a manager may send user_id of a team member (400 outside the team); for everyone else user_id is ignored and the entry belongs to the caller. GET options adds `employees` [{ id, name, division_id }] for Super Admin. Every create / update (only when a field changed) / delete writes a row in work_report_history in the same transaction (migration create_work_report_history.sql). A manager\'s entry for a team member uses the manager\'s vertical (division_id) and its task types; the member must belong to that vertical (400 otherwise). GET options adds `verticalTeam` [{ id, name }] for managers (members of their vertical, without themselves). PUT / DELETE data/:id: own entries, a manager\'s team entries, any entry for Super Admin (on edit owner, vertical and employee name are kept). GET export (Excel) is open to everyone, scoped like data (also ?view=team). GET options adds `manager` and, for managers, `team` [{ id, name }] and `editTaskTypes`; `employees` was removed.' }
+        ]
+    },
+    {
         version: '1.13.0',
         date: '2026-12-01',
         title: 'Mark as complete: only the manager, and only when every item is complete',

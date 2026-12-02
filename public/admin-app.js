@@ -218,7 +218,8 @@
         // Weekly report (one page, its tabs as nav items): Super Admin and the Digilabs department's
         // Creative Managers (the API checks it too)
         { section: 'Reports', items: [
-            { page: 'generate-report', label: 'Generate Report', icon: 'file-earmark-bar-graph' },
+            // Work report: everyone adds their own entries; managers also see their team's; Super Admin views / edits / deletes all
+            { page: 'work-report', label: 'Daily Report', icon: 'file-earmark-bar-graph' },
             { page: 'reports', hash: 'client', label: 'Client work', icon: 'briefcase', reportsOnly: true },
             { page: 'reports', hash: 'init', label: 'Initiatives', icon: 'lightbulb', reportsOnly: true },
             { page: 'reports', hash: 'extra', label: 'Highlight & notes', icon: 'stars', reportsOnly: true },
@@ -645,7 +646,8 @@
         }
         btn.addEventListener('click', () => {
             const box = document.createElement('div');
-            const search = options.length > 8 ? '<input class="dm-input" placeholder="Search…" aria-label="Search options">' : '';
+            // opts.search: always show the search box (otherwise only for more than 8 options)
+            const search = options.length > 8 || opts.search ? '<input class="dm-input" placeholder="Search…" aria-label="Search options">' : '';
             box.innerHTML = `${search}<div class="dm-opt-list" role="listbox" aria-multiselectable="${opts.single ? 'false' : 'true'}"></div>
 <div class="dm-pop-foot"><button type="button" class="dm-btn dm-btn-ghost dm-btn-sm" data-clear>Clear</button>${opts.single ? '' : '<button type="button" class="dm-btn dm-btn-primary dm-btn-sm" data-apply>Apply</button>'}</div>`;
             const list = box.querySelector('.dm-opt-list');
@@ -670,7 +672,7 @@
             };
             draw();
             const q = box.querySelector('input.dm-input');
-            if (q) q.addEventListener('input', () => draw(q.value));
+            if (q) { q.addEventListener('input', () => draw(q.value)); if (opts.search) setTimeout(() => q.focus(), 0); }
             box.querySelector('[data-clear]').addEventListener('click', () => { values = []; render(); closePopover(); opts.onChange && opts.onChange([]); });
             const apply = box.querySelector('[data-apply]');
             if (apply) apply.addEventListener('click', () => { values = draft.slice(); render(); closePopover(); opts.onChange && opts.onChange(values.slice()); });
@@ -1459,7 +1461,7 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
     Grid.prototype.renderSkeleton = function () {
         const cols = this.visibleColumns();
         this.renderHead(cols);
-        this.el.tbody.innerHTML = Array.from({ length: 8 }, () => `<tr>${cols.map(() => '<td><span class="dm-skel" style="width:' + (40 + Math.random() * 50) + '%"></span></td>').join('')}${this.cfg.rowActions ? '<td class="t-actions"></td>' : ''}</tr>`).join('');
+        this.el.tbody.innerHTML = Array.from({ length: 8 }, () => `<tr>${cols.map(() => '<td><span class="dm-skel" style="width:' + (40 + Math.random() * 50) + '%"></span></td>').join('')}${this.hasActions() ? '<td class="t-actions"></td>' : ''}</tr>`).join('');
         if (this.el.kpis && !this.el.kpis.children.length) {
             this.el.kpis.innerHTML = this.cfg.kpis.map(() => '<div class="dm-kpi"><span class="dm-skel" style="width:50%"></span><span class="dm-skel" style="height:24px;width:60%"></span><span class="dm-skel" style="width:40%"></span></div>').join('');
         }
@@ -1476,7 +1478,9 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
                 ? `<span>${esc(col.title)}</span>${filtered}`
                 : `<button type="button" class="dm-th-btn${sorted ? ' is-sorted' : ''}" data-sort="${esc(col.key)}" title="${esc(col.title)} – click to sort"${sorted ? ` aria-sort="${sort.dir === 'asc' ? 'ascending' : 'descending'}"` : ''}><span>${esc(col.title)}</span><i class="bi ${icon}"></i>${filtered}</button>`;
             return `<th class="${numeric ? 't-num' : ''}" data-key="${esc(col.key)}" scope="col">${label}</th>`;
-        }).join('')}${this.cfg.rowActions ? '<th class="t-actions" scope="col"><span class="sr-only">Actions</span></th>' : ''}</tr>`;
+        }).join('')}${this.hasActions() ? this.actionsHeadHtml() : ''}</tr>`;
+        const head = this.el.thead.querySelector('[data-head-act]');
+        if (head) head.addEventListener('click', () => this.cfg.headAction.onClick(this));
         this.el.thead.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => {
             const key = b.dataset.sort;
             const cur = this.state.sort;
@@ -1497,7 +1501,7 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
             this.el.state.innerHTML = `<div class="dm-state"><i class="bi bi-cloud-slash"></i><h4>Couldn’t load records</h4><p></p><button class="dm-btn" type="button"><i class="bi bi-arrow-clockwise"></i>Try again</button></div>`;
             this.el.state.querySelector('p').textContent = this.error.message;
             this.el.state.querySelector('button').addEventListener('click', () => this.load());
-            return;
+            return this.afterRender();
         }
         if (!this.rows.length) {
             this.el.tbody.innerHTML = '';
@@ -1505,7 +1509,7 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
             this.el.state.innerHTML = `<div class="dm-state"><i class="bi bi-${filtered ? 'funnel' : 'inbox'}"></i><h4>${filtered ? 'No records match these filters' : 'No records yet'}</h4><p>${filtered ? 'Try removing a filter or searching for something else.' : 'Records will appear here as soon as they are created.'}</p>${filtered ? '<button class="dm-btn" type="button">Clear all filters</button>' : ''}</div>`;
             const b = this.el.state.querySelector('button');
             if (b) b.addEventListener('click', () => this.clearAll());
-            return;
+            return this.afterRender();
         }
         const actions = this.cfg.rowActions || null;
         const html = this.rows.map((row, i) => {
@@ -1513,12 +1517,25 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
                 const numeric = NUMERIC_TYPES.includes(col.type) && col.type !== 'id';
                 return `<td class="${numeric ? 't-num' : ''}">${cellHtml(col, this.value(col, row), row)}</td>`;
             }).join('');
-            const acts = actions ? `<td class="t-actions"><span class="dm-row-actions">${actions.map((a, ai) => (a.visible && !a.visible(row) ? '' : `<button type="button" class="dm-icon-btn${a.tone === 'danger' ? ' is-danger' : ''}" data-row-act="${ai}" title="${esc(a.label)}" aria-label="${esc(a.label)}"><i class="bi bi-${esc(a.icon)}"></i></button>`)).join('')}</span></td>` : '';
+            const acts = !actions ? (this.hasActions() ? '<td class="t-actions"></td>' : '') : `<td class="t-actions"><span class="dm-row-actions">${actions.map((a, ai) => (a.visible && !a.visible(row) ? '' : `<button type="button" class="dm-icon-btn${a.tone === 'danger' ? ' is-danger' : ''}" data-row-act="${ai}" title="${esc(a.label)}" aria-label="${esc(a.label)}"><i class="bi bi-${esc(a.icon)}"></i></button>`)).join('')}</span></td>`;
             return `<tr data-i="${i}" tabindex="0">${cells}${acts}</tr>`;
         }).join('');
         this.el.tbody.innerHTML = html;
         this.pin();
+        this.afterRender();
     };
+
+    // Actions column: shown for row actions and for a header action (cfg.headAction = { label, icon, onClick(grid) },
+    // e.g. "+" to add a row inline). cfg.afterRender(grid) runs after every table render (pages that edit rows inline).
+    Grid.prototype.hasActions = function () { return !!(this.cfg.rowActions || this.cfg.headAction); };
+    Grid.prototype.actionsHeadHtml = function () {
+        const a = this.cfg.headAction;
+        const inner = a
+            ? `<button type="button" class="dm-icon-btn is-primary" data-head-act title="${esc(a.label)}" aria-label="${esc(a.label)}"><i class="bi bi-${esc(a.icon || 'plus-lg')}"></i></button>`
+            : '<span class="sr-only">Actions</span>';
+        return `<th class="t-actions" scope="col">${inner}</th>`;
+    };
+    Grid.prototype.afterRender = function () { if (this.cfg.afterRender) this.cfg.afterRender(this); };
 
     /** Sticky first N columns (offsets measured after render). */
     Grid.prototype.pin = function () {

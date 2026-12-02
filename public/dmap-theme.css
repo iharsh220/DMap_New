@@ -384,6 +384,8 @@ button.dm-kpi:hover { border-color: var(--brand-ring); box-shadow: var(--shadow)
 .dm-row-actions { display: inline-flex; gap: 2px; }
 .dm-row-actions .dm-icon-btn { width: 30px; height: 30px; font-size: 14px; }
 .dm-row-actions .is-danger:hover { color: var(--danger); background: var(--danger-bg); }
+.dm-table th.t-actions .dm-icon-btn.is-primary { width: 30px; height: 30px; font-size: 15px; background: var(--brand); color: #fff; }
+.dm-table th.t-actions .dm-icon-btn.is-primary:hover { filter: brightness(1.1); }
 
 .dm-loading-bar { position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden; z-index: 6; display: none; }
 .dm-loading-bar::after { content: ''; position: absolute; left: -40%; width: 40%; height: 100%; background: var(--brand); animation: dm-loading 1s ease-in-out infinite; }

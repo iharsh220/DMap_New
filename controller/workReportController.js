@@ -2,11 +2,26 @@ const ExcelJS = require('exceljs');
 const { Op, QueryTypes } = require('sequelize');
 const { sequelize } = require('../config/databaseConfig');
 const User = require('../models/User/User');
-const UserDivisions = require('../models/UserDivisions/UserDivisions');
 const { WorkReport, statuses } = require('../models/WorkReport/WorkReport');
+const { WorkReportHistory } = require('../models/WorkReportHistory/WorkReportHistory');
 const { parseId, parseDateOnly, parsePageCount } = require('../utils/validators');
 
+// Rules: every user adds, edits and deletes only their own entries; managers (Creative Manager / Lead)
+// also view, add (for a team member, body user_id), edit and delete their team's entries (themselves +
+// people sharing one of their divisions, ?view=team). An entry a manager adds for a team member uses the
+// MANAGER's vertical and its task types; the member must belong to that vertical. Super Admin
+// views every entry, edits or deletes any, and adds an entry for anyone: they pick an active Digilabs
+// vertical, then an employee of that vertical and one of its task types. Everyone may export (Excel / CSV)
+// what they can see.
 const isAdmin = req => req.user.jobRole?.id === 1;
+const MANAGER_ROLE_IDS = [2, 3];
+const isManager = req => MANAGER_ROLE_IDS.includes(Number(req.user.jobRole?.id));
+// Rows a caller may edit / delete: Super Admin any, a manager their team's (incl. own), others their own
+async function writableScope(req, id) {
+    if (isAdmin(req)) return { id };
+    if (isManager(req)) return { id, user_id: { [Op.in]: (await teamMembers(req.user.id)).map(member => member.id) } };
+    return { id, user_id: req.user.id };
+}
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const clean = value => typeof value === 'string' ? value.trim() : '';
 const dateOnly = value => /^\d{4}-\d{2}-\d{2}$/.test(clean(value)) ? parseDateOnly(clean(value)) : null;
@@ -56,24 +71,50 @@ async function profile(userId, admin) {
     };
 }
 
+// The manager's team: the manager and everyone sharing one of their divisions (same team as /users/my-team)
+const teamMembers = userId => select(`SELECT id, name FROM (
+        SELECT u.id, u.name FROM user_divisions mine
+        JOIN user_divisions ud ON ud.division_id = mine.division_id
+        JOIN users u ON u.id = ud.user_id
+        WHERE mine.user_id = :userId AND NULLIF(TRIM(u.name), '') IS NOT NULL
+        UNION SELECT id, name FROM users WHERE id = :userId
+    ) team ORDER BY name, id`, { userId });
+
+// Active members of a vertical: who a manager / Super Admin can add an entry for (inactive users never)
+const verticalMembers = (divisionId, exceptUserId) => select(`SELECT DISTINCT u.id, u.name
+    FROM user_divisions ud JOIN users u ON u.id = ud.user_id
+    WHERE ud.division_id = :divisionId AND u.id <> :exceptUserId AND u.account_status = 'active'
+      AND NULLIF(TRIM(u.name), '') IS NOT NULL
+    ORDER BY u.name, u.id`, { divisionId, exceptUserId });
+
 async function options(req, res) {
     const admin = isAdmin(req);
+    const manager = !admin && isManager(req);
     const data = await profile(req.user.id, admin);
     if (admin) {
         [data.reportDivisions, data.reportEmployees, data.reportTaskTypes, data.employees] = await Promise.all([
             select('SELECT DISTINCT division_id AS id, vertical AS title FROM work_reports ORDER BY title, id'),
             select('SELECT DISTINCT user_id AS id, employee_name AS name FROM work_reports ORDER BY name, id'),
             select('SELECT DISTINCT task_type_id AS id, task_type FROM work_reports ORDER BY task_type, id'),
+            // who an admin can add an entry for, per vertical (active users only)
             select(`SELECT DISTINCT u.id, u.name, ud.division_id
                     FROM users u
                     JOIN user_divisions ud ON ud.user_id = u.id
                     JOIN division d ON d.id = ud.division_id
-                    WHERE u.department_id = :departmentId AND d.department_id = :departmentId
-                      AND d.state = 'active' AND NULLIF(TRIM(u.name), '') IS NOT NULL
+                    WHERE d.department_id = :departmentId AND d.state = 'active' AND u.account_status = 'active'
+                      AND NULLIF(TRIM(u.name), '') IS NOT NULL
                     ORDER BY u.name, u.id, ud.division_id`, { departmentId: DIGILABS_DEPARTMENT_ID })
         ]);
     }
-    res.json({ success: true, data: { ...data, admin, statuses, workTypes } });
+    if (manager) {
+        // editing a team member's entry needs the task types of that entry's vertical
+        // verticalTeam: who the manager can add an entry for (members of the manager's report vertical)
+        [data.team, { taskTypes: data.editTaskTypes }, data.verticalTeam] = await Promise.all([
+            teamMembers(req.user.id), profile(req.user.id, true),
+            data.divisions.length ? verticalMembers(data.divisions[0].id, req.user.id) : []
+        ]);
+    }
+    res.json({ success: true, data: { ...data, userId: req.user.id, admin, manager, statuses, workTypes } });
 }
 
 const contains = (field, value) => sequelize.where(
@@ -135,32 +176,46 @@ function gridFilters(query) {
     return conditions;
 }
 
-function filters(req) {
+// Returns { where } or { status, error }
+async function filters(req) {
     const conditions = gridFilters(req.query);
-    if (!conditions) return null;
+    if (!conditions) return { status: 400, error: 'Invalid report filters' };
     const grid = conditions.length ? { [Op.and]: conditions } : {};
-    if (!isAdmin(req)) return { ...grid, user_id: req.user.id };
+    if (!isAdmin(req)) {
+        if (req.query.view !== 'team') return { where: { ...grid, user_id: req.user.id } };
+        if (!isManager(req)) return { status: 403, error: 'Only managers can view team entries' };
+        const team = (await teamMembers(req.user.id)).map(member => member.id);
+        const where = { ...grid, user_id: { [Op.in]: team.length ? team : [0] } };
+        if (req.query.user_id) {
+            const userId = integer(req.query.user_id);
+            if (!userId || !team.includes(userId)) return { status: 400, error: 'Invalid report filters' };
+            where.user_id = userId;
+        }
+        return { where };
+    }
     const where = { ...grid };
     for (const field of ['division_id', 'user_id']) {
         if (req.query[field]) {
             where[field] = integer(req.query[field]);
-            if (!where[field]) return null;
+            if (!where[field]) return { status: 400, error: 'Invalid report filters' };
         }
     }
     if (req.query.status) {
-        if (!statuses.includes(req.query.status)) return null;
+        if (!statuses.includes(req.query.status)) return { status: 400, error: 'Invalid report filters' };
         where.status = req.query.status;
     }
     const from = dateOnly(req.query.from);
     const to = dateOnly(req.query.to);
-    if ((req.query.from && !from) || (req.query.to && !to) || (from && to && from > to)) return null;
+    if ((req.query.from && !from) || (req.query.to && !to) || (from && to && from > to)) {
+        return { status: 400, error: 'Invalid report filters' };
+    }
     if (from) where.end_date = { [Op.gte]: from };
     if (to) where.start_date = { [Op.lte]: to };
     for (const field of ['work_name', 'work_type', 'task_type']) {
         const value = clean(req.query[field]);
         if (value) where[field] = contains(field, value);
     }
-    return where;
+    return { where };
 }
 
 function reportOrder(query) {
@@ -172,10 +227,10 @@ function reportOrder(query) {
 }
 
 async function list(req, res) {
-    const where = filters(req);
-    if (!where) return res.status(400).json({ success: false, error: 'Invalid report filters' });
+    const { where, status, error } = await filters(req);
+    if (!where) return res.status(status).json({ success: false, error });
     const order = reportOrder(req.query);
-    if (isAdmin(req) && req.query.limit === '-1') {
+    if (req.query.limit === '-1') {
         const rows = await WorkReport.findAll({ where, order });
         return res.json({ success: true, data: rows, total: rows.length, page: 1, limit: -1 });
     }
@@ -191,14 +246,27 @@ async function list(req, res) {
 }
 
 async function save(req, res) {
-    const id = integer(req.params.id);
-    const owner = { id, user_id: req.user.id };
-    const existing = req.params.id ? await WorkReport.findOne({ where: owner }) : null;
-    if (req.params.id && !existing) return missing(res);
-    const input = req.body || {};
     const admin = isAdmin(req);
-    const employeeId = admin && input.user_id !== undefined ? integer(input.user_id) : req.user.id;
-    if (!employeeId) return res.status(400).json({ success: false, error: 'Select an employee' });
+    const editing = req.params.id !== undefined;
+    const id = editing ? integer(req.params.id) : null;
+    if (editing && !id) return missing(res);
+    const scope = editing ? await writableScope(req, id) : null;
+    const existing = editing ? await WorkReport.findOne({ where: scope }) : null;
+    if (editing && !existing) return missing(res);
+
+    const input = req.body || {};
+    // the entry's owner: the caller, or (manager only, new entry) a member of the manager's team.
+    // For everyone else a user_id in the body is ignored.
+    let ownerId = req.user.id;
+    if (!editing && admin) {
+        ownerId = integer(input.user_id);
+        if (!ownerId) return res.status(400).json({ success: false, error: 'Select an employee' });
+    } else if (!editing && isManager(req) && ![undefined, null, ''].includes(input.user_id)) {
+        ownerId = integer(input.user_id);
+        if (!ownerId || !(await teamMembers(req.user.id)).some(member => member.id === ownerId)) {
+            return res.status(400).json({ success: false, error: 'You can add entries only for yourself or a member of your team' });
+        }
+    }
     const work_name = clean(input.work_name);
     const work_type = clean(input.work_type);
     const remark = clean(input.remark);
@@ -206,7 +274,7 @@ async function save(req, res) {
     const end_date = dateOnly(input.end_date);
     const no_of_work = ['number', 'string'].includes(typeof input.no_of_work) ? parsePageCount(input.no_of_work) : null;
     const status = input.status;
-    const division_id = integer(input.division_id);
+    const division_id = existing ? existing.division_id : integer(input.division_id);
     const task_type_id = integer(input.task_type_id);
     const validWorkType = workTypes.includes(work_type) || (existing && work_type === existing.work_type);
     if (!work_name || work_name.length > 4000 || !validWorkType ||
@@ -217,36 +285,99 @@ async function save(req, res) {
     if (end_date < start_date) {
         return res.status(400).json({ success: false, error: 'End date cannot be before start date' });
     }
-    if (existing && existing.division_id !== division_id) {
+    if (existing && input.division_id !== undefined && integer(input.division_id) !== existing.division_id) {
         return res.status(400).json({ success: false, error: 'The vertical of an existing report cannot be changed' });
     }
 
     let identity;
-    if (existing && existing.division_id === division_id && existing.task_type_id === task_type_id) {
+    if (existing) {
+        // vertical and employee stay as saved; only a changed task type is looked up again
         identity = { vertical: existing.vertical, task_type: existing.task_type, employee_name: existing.employee_name };
+        if (existing.task_type_id !== task_type_id) {
+            const { taskTypes } = await profile(req.user.id, true); // checked against the entry's own vertical below
+            const task = taskTypes.find(t => t.division_id === division_id && t.id === task_type_id);
+            if (!task) {
+                return res.status(400).json({ success: false, error: 'Select a task type mapped to the report vertical' });
+            }
+            identity.task_type = task.task_type;
+        }
     } else {
-        const { employeeName, divisions, taskTypes } = await profile(employeeId, admin);
+        // the caller's vertical and task types (also for a manager's entry for a team member);
+        // Super Admin: any active Digilabs vertical and its task types
+        const { employeeName, divisions, taskTypes } = await profile(req.user.id, admin);
         const division = divisions.find(d => d.id === division_id);
         const task = taskTypes.find(t => t.division_id === division_id && t.id === task_type_id);
-        if (admin && (!employeeName || !division)) {
-            return res.status(400).json({ success: false, error: 'Select an employee and an active vertical from Digilabs' });
-        }
-        if (!division || !task || !employeeName) {
+        if (!division || !task || (ownerId === req.user.id && !employeeName)) {
             return res.status(400).json({ success: false, error: 'Select a valid employee and a task type mapped to the report vertical' });
         }
-        if (admin && !await UserDivisions.count({ where: { user_id: employeeId, division_id } })) {
-            return res.status(400).json({ success: false, error: 'Select an employee assigned to the selected vertical' });
+        let employee_name = employeeName;
+        if (ownerId !== req.user.id) {
+            const member = (await verticalMembers(division_id, req.user.id)).find(user => user.id === ownerId);
+            if (!member) {
+                return res.status(400).json({ success: false, error: admin
+                    ? 'Select an employee of the selected vertical' : 'This team member does not belong to your vertical' });
+            }
+            employee_name = clean(member.name);
         }
-        identity = { vertical: division.title, task_type: task.task_type, employee_name: employeeName };
+        identity = { vertical: division.title, task_type: task.task_type, employee_name };
     }
     const values = { ...identity, division_id, task_type_id, work_name, work_type, start_date, end_date, no_of_work, status, remark };
     if (existing) {
-        const [updated] = await WorkReport.update(values, { where: owner });
-        if (!updated && !await WorkReport.count({ where: owner })) return missing(res);
+        const before = snapshot(existing);
+        const after = snapshot({ ...before, ...values });
+        const found = await sequelize.transaction(async transaction => {
+            const [updated] = await WorkReport.update(values, { where: scope, transaction });
+            if (!updated && !await WorkReport.count({ where: scope, transaction })) return false;
+            // a save without any change is not logged
+            if (Object.keys(fieldChanges(before, after)).length) await logEntry(req, 'updated', existing.id, before, after, transaction);
+            return true;
+        });
+        if (!found) return missing(res);
         return res.json({ success: true });
     }
-    const report = await WorkReport.create({ ...values, user_id: employeeId });
+    const report = await sequelize.transaction(async transaction => {
+        const created = await WorkReport.create({ ...values, user_id: ownerId }, { transaction });
+        await logEntry(req, 'created', created.id, null, snapshot(created), transaction);
+        return created;
+    });
     res.status(201).json({ success: true, data: report });
+}
+
+// ---- audit log (work_report_history): who added / changed / deleted which entry, for whom
+const LOGGED_FIELDS = ['user_id', 'employee_name', 'division_id', 'vertical', 'work_name', 'work_type', 'task_type_id',
+    'task_type', 'start_date', 'end_date', 'no_of_work', 'status', 'remark'];
+const snapshot = row => {
+    if (!row) return null;
+    const data = typeof row.get === 'function' ? row.get({ plain: true }) : row;
+    return Object.fromEntries(LOGGED_FIELDS.map(field => [field, data[field] ?? null]));
+};
+function fieldChanges(before, after) {
+    const changes = {};
+    for (const field of LOGGED_FIELDS) {
+        const from = before ? before[field] : null;
+        const to = after ? after[field] : null;
+        if (String(from ?? '') !== String(to ?? '')) changes[field] = { from, to };
+    }
+    return changes;
+}
+function logEntry(req, action, id, before, after, transaction) {
+    const entry = after || before;
+    return WorkReportHistory.create({
+        work_report_id: id,
+        action,
+        entry_user_id: entry.user_id,
+        entry_employee_name: entry.employee_name,
+        actor_user_id: req.user.id,
+        actor_name: clean(req.user.name) || null,
+        actor_email: clean(req.user.email) || null,
+        actor_role_id: req.user.jobRole?.id ?? null,
+        actor_role: clean(req.user.jobRole?.role_title) || null,
+        on_behalf: entry.user_id !== req.user.id,
+        previous_data: before,
+        changes: fieldChanges(before, after),
+        next_data: after,
+        ip_address: String(req.ip || '').slice(0, 64) || null
+    }, { transaction });
 }
 
 function missing(res) {
@@ -254,14 +385,23 @@ function missing(res) {
 }
 
 async function remove(req, res) {
-    const deleted = await WorkReport.destroy({ where: { id: integer(req.params.id), user_id: req.user.id } });
+    const id = integer(req.params.id);
+    if (!id) return missing(res);
+    const where = await writableScope(req, id);
+    const deleted = await sequelize.transaction(async transaction => {
+        const entry = await WorkReport.findOne({ where, transaction, lock: transaction.LOCK.UPDATE });
+        if (!entry) return false;
+        await entry.destroy({ transaction });
+        await logEntry(req, 'deleted', entry.id, snapshot(entry), null, transaction);
+        return true;
+    });
     if (!deleted) return missing(res);
     res.json({ success: true });
 }
 
 async function exportExcel(req, res) {
-    const where = filters(req);
-    if (!where) return res.status(400).json({ success: false, error: 'Invalid report filters' });
+    const { where, status, error } = await filters(req);
+    if (!where) return res.status(status).json({ success: false, error });
     const rows = await WorkReport.findAll({ where, order: reportOrder(req.query), raw: true });
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Work reports', { views: [{ state: 'frozen', ySplit: 1 }] });
