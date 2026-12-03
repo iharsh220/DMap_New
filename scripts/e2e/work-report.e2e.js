@@ -218,6 +218,42 @@ const ids = r => (r.body.data || []).map(x => x.id);
         const refused = await log(admWrong.body?.data?.id || 0);
         check('log: refused requests write nothing', refused.length === 0);
 
+        // pivot report (Super Admin): 3 sheets, period by end date, validation, access
+        const pv = await api(ADMIN, 'GET', R + 'export-pivot?pivot_from=' + today() + '&pivot_to=' + today());
+        check('pivot report: admin 200', pv.status === 200, pv.status);
+        {
+            // the file holds 2 real Excel PivotTables on one cache built from "Overall data"
+            const { tokenFor, API } = require('./lib');
+            const file = await fetch(API + R + 'export-pivot?pivot_from=' + today() + '&pivot_to=' + today(),
+                { headers: { Authorization: 'Bearer ' + await tokenFor(ADMIN) } });
+            const bytes = Buffer.from(await file.arrayBuffer());
+            const zip = file.status === 200 ? await require('jszip').loadAsync(bytes) : { file: () => null };
+            const def = await zip.file('xl/pivotCache/pivotCacheDefinition1.xml')?.async('string');
+            check('pivot report: real pivot cache (source Overall data, refresh on open) + 2 pivot tables',
+                file.status === 200 && /worksheetSource ref="A1:N\d+" sheet="Overall data"/.test(def || '') && /refreshOnLoad="1"/.test(def || '')
+                && !!zip.file('xl/pivotTables/pivotTable1.xml') && !!zip.file('xl/pivotTables/pivotTable2.xml'));
+        }
+        check('pivot report: bad period / more than a year 400, manager / artist 403',
+            (await api(ADMIN, 'GET', R + 'export-pivot?pivot_from=2000-01-01&pivot_to=2099-12-31')).status === 400 &&
+            (await api(ADMIN, 'GET', R + 'export-pivot?pivot_from=2026-12-09&pivot_to=2026-12-01')).status === 400
+            && (await api(MANAGER, 'GET', R + 'export-pivot?pivot_from=' + today())).status === 403
+            && (await api(ARTIST, 'GET', R + 'export-pivot?pivot_from=' + today())).status === 403);
+        {
+            const { summarise } = require('../../services/workReportPivot');
+            const entries = [
+                { vertical: 'Graphic', user_id: 1, employee_name: 'A', work_type: 'Task', status: 'Completed', no_of_work: 3 },
+                { vertical: 'Graphic', user_id: 1, employee_name: 'A', work_type: 'Changes', status: 'Ongoing', no_of_work: 2 },
+                { vertical: 'Operational', user_id: 3, employee_name: 'C', work_type: 'Operational', status: 'Completed', no_of_work: 4 }
+            ];
+            const roster = [{ id: 1, name: 'A', vertical: 'Graphic' }, { id: 2, name: 'B', vertical: 'Graphic' }, { id: 4, name: 'D', vertical: 'Video' }];
+            const d = summarise(entries, roster, ['Graphic', 'Video'], new Set([4]));
+            const g = d.format.find(x => x.vertical === 'Graphic').people;
+            check('pivot summary: pages per work type / status, members without work = 0, absent flagged, Operational last',
+                g[0].total === 5 && g[0].type.Task === 3 && g[0].status.Ongoing === 2 && g[1].name === 'B' && g[1].total === 0
+                && d.format.find(x => x.vertical === 'Video').people[0].absent === true && d.format.at(-1).vertical === 'Operational'
+                && JSON.stringify(d.statuses) === '["Completed","Ongoing"]');
+        }
+
         // export: everyone, scoped like the list (checked through the list with limit=-1, which CSV uses)
         const x1 = await api(MANAGER, 'GET', R + 'export?view=team');
         check('export: manager team Excel 200', x1.status === 200, x1.status);

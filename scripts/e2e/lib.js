@@ -73,4 +73,4 @@ const done = async () => {
     process.exit(fail ? 1 : 0);
 };
 
-module.exports = { sql, api, check, done, form, today, plus, repo };
+module.exports = { sql, api, check, done, form, today, plus, repo, tokenFor, API };

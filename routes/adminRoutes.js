@@ -217,6 +217,7 @@ const reportHandler = handler => (req, res, next) => handler(req, res).catch(nex
 router.get('/admin/work-report/options', reportHandler(workReports.options));
 router.get('/admin/work-report/data', reportHandler(workReports.list));
 router.get('/admin/work-report/export', reportHandler(workReports.exportExcel));
+router.get('/admin/work-report/export-pivot', adminOnly, reportHandler(workReports.exportPivot)); // Super Admin pivot report
 router.post('/admin/work-report/data', reportHandler(workReports.save));
 router.put('/admin/work-report/data/:id', reportHandler(workReports.save));
 router.delete('/admin/work-report/data/:id', reportHandler(workReports.remove));

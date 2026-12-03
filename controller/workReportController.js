@@ -5,6 +5,7 @@ const User = require('../models/User/User');
 const { WorkReport, statuses } = require('../models/WorkReport/WorkReport');
 const { WorkReportHistory } = require('../models/WorkReportHistory/WorkReportHistory');
 const { parseId, parseDateOnly, parsePageCount } = require('../utils/validators');
+const { buildPivotWorkbook, addOverallSheet } = require('../services/workReportPivot');
 
 // Rules: every user adds, edits and deletes only their own entries; managers (Creative Manager / Lead)
 // also view, add (for a team member, body user_id), edit and delete their team's entries (themselves +
@@ -440,21 +441,59 @@ async function exportExcel(req, res) {
     if (!where) return res.status(status).json({ success: false, error });
     const rows = await WorkReport.findAll({ where, order: reportOrder(req.query), raw: true });
     const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Work reports', { views: [{ state: 'frozen', ySplit: 1 }] });
-    sheet.columns = [
-        ['id', 'ID', 10], ['vertical', 'Vertical', 24], ['work_name', 'Work Name', 52],
-        ['work_type', 'Work Type', 22], ['task_type', 'Task Type', 24], ['start_date', 'Start Date', 16],
-        ['end_date', 'End Date', 16], ['no_of_work', 'No of Work (Pages)', 22],
-        ['employee_name', 'Employee Name', 26], ['user_id', 'Employee ID', 14],
-        ['status', 'Status', 16], ['remark', 'Remark', 42], ['created_at', 'Created At', 24],
-        ['updated_at', 'Updated At', 24]
-    ].map(([key, header, width]) => ({ key, header, width, style: key.endsWith('_at') ? { numFmt: 'yyyy-mm-dd hh:mm:ss' } : {} }));
-    sheet.getColumn('work_name').alignment = { wrapText: true, vertical: 'top' };
-    sheet.addRows(rows);
-    sheet.getRow(1).font = { bold: true };
-    sheet.autoFilter = { from: 'A1', to: 'N1' };
+    addOverallSheet(workbook, rows, 'Work reports');
     const buffer = await workbook.xlsx.writeBuffer();
     res.attachment('work-reports.xlsx').send(Buffer.from(buffer));
 }
 
-module.exports = { options, list, save, remove, exportExcel };
+// Super Admin "Pivot report": sheets Pivot / Format (pages per vertical + employee by work type and by
+// status, for entries whose End Date is in pivot_from..pivot_to) and Overall data (every entry of the grid's
+// filters). Format lists every active member of each Digilabs vertical (0 = no entry; "Absent today" = full-day
+// leave covering the period). A vertical or employee filter of the grid also narrows that member list.
+async function exportPivot(req, res) {
+    const from = dateOnly(req.query.pivot_from);
+    const to = dateOnly(req.query.pivot_to) || from;
+    if (!from || !to || from > to) {
+        return res.status(400).json({ success: false, error: 'Choose the end date (or a from / to range) of the report' });
+    }
+    if ((Date.parse(to) - Date.parse(from)) / 86400000 > 366) {
+        return res.status(400).json({ success: false, error: 'The report period can be at most one year' });
+    }
+    const { where, status, error } = await filters(req);
+    if (!where) return res.status(status).json({ success: false, error });
+    const allEntries = await WorkReport.findAll({ where, order: reportOrder(req.query), raw: true });
+    const periodEntries = allEntries.filter(entry => entry.end_date >= from && entry.end_date <= to);
+
+    // the grid's vertical / employee filters also narrow the member list of the Format sheet
+    let exact = {};
+    try { exact = req.query.col_exact ? JSON.parse(req.query.col_exact) : {}; } catch { exact = {}; }
+    const [divisions, members] = await Promise.all([
+        select("SELECT id, title FROM division WHERE department_id = :departmentId AND state = 'active' ORDER BY title, id",
+            { departmentId: DIGILABS_DEPARTMENT_ID }),
+        // each active member once, in their first active Digilabs vertical
+        select(`SELECT u.id, TRIM(u.name) AS name, d.id AS division_id, d.title AS vertical
+                FROM users u
+                JOIN user_divisions ud ON ud.user_id = u.id
+                JOIN division d ON d.id = ud.division_id
+                WHERE u.account_status = 'active' AND NULLIF(TRIM(u.name), '') IS NOT NULL
+                  AND ud.id = (SELECT MIN(ud2.id) FROM user_divisions ud2
+                               JOIN division d2 ON d2.id = ud2.division_id
+                               WHERE ud2.user_id = u.id AND d2.department_id = :departmentId AND d2.state = 'active')
+                ORDER BY u.name, u.id`, { departmentId: DIGILABS_DEPARTMENT_ID })
+    ]);
+    const divisionFilter = Array.isArray(exact.division_id) ? exact.division_id.map(String) : null;
+    const verticalFilter = Array.isArray(exact.vertical) ? exact.vertical : null;
+    const userFilter = Array.isArray(exact.user_id) ? exact.user_id.map(Number) : (integer(req.query.user_id) ? [integer(req.query.user_id)] : null);
+    const keepVertical = (id, title) => (!divisionFilter || divisionFilter.includes(String(id))) && (!verticalFilter || verticalFilter.includes(title));
+    const verticals = divisions.filter(d => keepVertical(d.id, d.title)).map(d => d.title);
+    const roster = members.filter(m => keepVertical(m.division_id, m.vertical) && (!userFilter || userFilter.includes(m.id)));
+    // on a full-day leave for the whole period (only matters for people without an entry)
+    const absentIds = new Set((roster.length ? await select(`SELECT DISTINCT user_id FROM leaves
+        WHERE is_deleted = 0 AND leave_day_type = 'Full day' AND from_date <= :from AND to_date >= :to
+          AND user_id IN (:ids)`, { from, to, ids: roster.map(m => m.id) }) : []).map(row => row.user_id));
+
+    const buffer = await buildPivotWorkbook({ periodEntries, allEntries, roster, verticals, absentIds, from, to });
+    res.attachment(`Daily work-report_${to}.xlsx`).send(buffer);
+}
+
+module.exports = { options, list, save, remove, exportExcel, exportPivot };

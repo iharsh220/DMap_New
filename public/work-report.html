@@ -115,6 +115,8 @@ document.addEventListener('DOMContentLoaded', async function () {
             icon: 'file-earmark-bar-graph', endpoint: endpoint + 'data', pinned: 2,
             params: team ? { view: 'team' } : {},
             exportable: true, exportEndpoint: endpoint + 'export', exportName: team ? 'team-work-report' : 'work-report',
+            // Super Admin: the Daily work-report pivot workbook (Pivot, Format, Overall data)
+            exportMenu: admin ? [{ icon: 'grid-3x3-gap', label: 'Pivot report (Excel) – by end date', onClick: openPivotReport }] : [],
             pageSizes: [25, 50, 100, 200], defaultSort: { key: 'id', dir: 'asc' },
             searchPlaceholder: 'Search reports…',
             quick: admin ? ['status', 'vertical', 'employee_name', 'task_type', 'start_date', 'end_date']
@@ -455,6 +457,50 @@ document.addEventListener('DOMContentLoaded', async function () {
             busy(false);
             D.toast(error.message, 'danger', 6000);
         }
+    }
+
+    // ---- Super Admin pivot report: pick the End Date (or a range), download the 3-sheet workbook
+    function openPivotReport(g) {
+        const range = g.state.filters.end_date;
+        const from = (range && range.from) || today();
+        const to = (range && range.to) || from;
+        const form = D.form([
+            { name: 'pivot_from', label: 'End date from', type: 'date', required: true, value: from },
+            { name: 'pivot_to', label: 'End date to', type: 'date', required: true, value: to }
+        ]);
+        const help = document.createElement('p');
+        help.className = 'dm-help span-2';
+        help.textContent = 'Pivot and Format count the entries whose End Date is in this period (one day = daily report with "Absent today"). Overall data lists every entry of the current filters.';
+        form.el.append(help);
+        D.modal({
+            title: 'Pivot report', subtitle: 'Daily work-report Excel', icon: 'grid-3x3-gap', size: 'sm', body: form.el,
+            actions: [{ label: 'Cancel' }, {
+                label: 'Download', icon: 'download', variant: 'primary',
+                onClick: async (dlg, button) => {
+                    const values = form.values();
+                    const invalid = Object.values(form.inputs).find(input => !input.checkValidity());
+                    if (invalid) { invalid.reportValidity(); return; }
+                    if (values.pivot_to < values.pivot_from) { D.toast('"To" cannot be before "from".', 'warning'); return; }
+                    D.setBusy(button, true, 'Preparing…');
+                    try {
+                        const params = g.params(true);
+                        params.set('pivot_from', values.pivot_from);
+                        params.set('pivot_to', values.pivot_to);
+                        const blob = await D.api(endpoint + 'export-pivot?' + params, { responseType: 'blob' });
+                        const url = URL.createObjectURL(blob);
+                        const link = document.createElement('a');
+                        link.href = url;
+                        link.download = 'Daily work-report_' + values.pivot_to + '.xlsx';
+                        link.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        dlg.close();
+                    } catch (error) {
+                        D.setBusy(button, false);
+                        D.toast(error.message, 'danger', 6000);
+                    }
+                }
+            }]
+        });
     }
 
     async function deleteEntry(row) {

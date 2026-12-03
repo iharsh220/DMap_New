@@ -1145,7 +1145,9 @@ ${cfg.statusBar ? '<div class="dm-card dm-statusbar" data-status></div>' : ''}
         exportButton.addEventListener('click', e => {
             D.menu(e.currentTarget, [
                 { icon: 'file-earmark-excel', label: 'Excel (.xlsx) – all filtered rows', onClick: () => this.export('xlsx') },
-                { icon: 'filetype-csv', label: 'CSV – all filtered rows', onClick: () => this.export('csv') }
+                { icon: 'filetype-csv', label: 'CSV – all filtered rows', onClick: () => this.export('csv') },
+                // page-specific downloads (cfg.exportMenu = [{ icon, label, onClick(grid) }])
+                ...(this.cfg.exportMenu || []).map(item => ({ icon: item.icon, label: item.label, onClick: () => item.onClick(this) }))
             ], { align: 'right' });
         });
         this.el.tbody.addEventListener('click', e => {

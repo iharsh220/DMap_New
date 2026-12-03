@@ -16,6 +16,15 @@
 
 const VERSIONS = [
     {
+        version: '1.14.2',
+        date: '2026-12-03',
+        title: 'Daily Report: pivot report for the Super Admin',
+        changes: [
+            { type: 'new', area: 'Admin panel', text: 'Daily Report → Export → "Pivot report (Excel)" (Super Admin): pick the End Date (or a range) and download the Daily work-report workbook with three sheets: Pivot (two real Excel pivot tables of pages per vertical and employee, by work type and by status, with the End Date filter, + / − to expand or collapse a vertical, sorting and refresh, exactly like the team\'s own pivot file), Format (the same, with every active team member, 0 for no entry and "Absent today" for a full-day leave) and Overall data (every entry of the current filters).' },
+            { type: 'api', area: 'API', text: 'GET /datatable/admin/work-report/export-pivot?pivot_from=YYYY-MM-DD&pivot_to=YYYY-MM-DD (+ the grid filters): Super Admin only (403 otherwise), 400 for a missing / reversed period or more than a year; returns Daily work-report_<pivot_to>.xlsx.' }
+        ]
+    },
+    {
         version: '1.14.1',
         date: '2026-12-03',
         title: 'Daily Report: Operational work',
