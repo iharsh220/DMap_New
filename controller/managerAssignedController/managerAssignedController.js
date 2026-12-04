@@ -3296,22 +3296,42 @@ const getUserWork = async (req, res, kind) => {
             ];
         }
 
-        const { term, fields } = req.search || { term: '', fields: [] };
-        const searchMatch = { [Op.like]: `%${term}%` };
-        const searchRequester = term && fields.some(field => ['user_name', 'username'].includes(field));
+        // Search: ?search=<text> alone searches every field below (before, nothing was searched unless
+        // the app also sent searchFields). ?searchFields=a,b narrows it to those fields; besides the
+        // task / change columns these names work: project_name, brand, user_name / username
+        // (requester), task_type, request_type, task_name (changes: their task), change_type.
+        const term = String(req.search?.term || '').trim();
+        const SEARCH_ALL = ['task_name', 'description', 'version', 'project_name', 'brand', 'user_name', 'task_type', 'request_type', 'change_type'];
+        const fields = term ? (req.search?.fields?.length ? req.search.fields.map(f => String(f).trim()) : SEARCH_ALL) : [];
+        const searchMatch = { [Op.like]: `%${term.replace(/[\\%_]/g, ch => '\\' + ch)}%` };
+        const wants = (...names) => names.some(name => fields.includes(name));
+        const searchRequester = term && wants('user_name', 'username');
+        const ids = rows => rows.map(row => row.id);
         let matchingProjectIds = [];
-        if (searchRequester) {
-            const matchingUsers = await User.findAll({
-                where: { name: searchMatch },
-                attributes: ['id'],
-                raw: true
-            });
-            const projects = await WorkRequests.findAll({
-                where: { user_id: { [Op.in]: matchingUsers.map(requester => requester.id) } },
-                attributes: ['id'],
-                raw: true
-            });
-            matchingProjectIds = projects.map(project => project.id);
+        let matchingTaskTypeIds = [];
+        let matchingRequestTypeIds = [];
+        let matchingChangeTypeIssueIds = [];
+        if (term) {
+            const projectOr = [];
+            if (wants('project_name')) projectOr.push({ project_name: searchMatch });
+            if (wants('brand')) projectOr.push({ brand: searchMatch });
+            if (searchRequester) {
+                const matchingUsers = await User.findAll({ where: { name: searchMatch }, attributes: ['id'], raw: true });
+                if (matchingUsers.length) projectOr.push({ user_id: { [Op.in]: ids(matchingUsers) } });
+            }
+            if (projectOr.length) {
+                matchingProjectIds = ids(await WorkRequests.findAll({ where: { [Op.or]: projectOr }, attributes: ['id'], raw: true }));
+            }
+            if (wants('task_type')) matchingTaskTypeIds = ids(await TaskType.findAll({ where: { task_type: searchMatch }, attributes: ['id'], raw: true }));
+            if (wants('request_type')) matchingRequestTypeIds = ids(await RequestType.findAll({ where: { request_type: searchMatch }, attributes: ['id'], raw: true }));
+            if (kind === 'issues' && wants('change_type')) {
+                const links = await IssueAssignmentTypes.findAll({
+                    include: [{ model: IssueRegister, as: 'issueRegister', attributes: [], where: { change_issue_type: searchMatch }, required: true }],
+                    attributes: ['issue_assignment_id'],
+                    raw: true
+                });
+                matchingChangeTypeIssueIds = [...new Set(links.map(link => link.issue_assignment_id))];
+            }
         }
 
         const overdue = statuses.includes('overdue');
@@ -3348,23 +3368,41 @@ const getUserWork = async (req, res, kind) => {
 
             if (term && fields.length) {
                 const searchFields = pickModelFields(model, fields)
-                    .filter(field => !['deadline', 'created_at', 'updated_at'].includes(field));
+                    .filter(field => !['deadline', 'created_at', 'updated_at', 'start_date', 'end_date'].includes(field));
                 const searchConditions = searchFields.map(field => ({ [field]: searchMatch }));
-                if (model === IssueAssignments && fields.includes('task_name')) {
-                    searchConditions.push({ '$task.task_name$': searchMatch });
-                }
-                if (searchRequester) {
-                    const projectField = model === Tasks ? 'work_request_id' : '$task.work_request_id$';
-                    searchConditions.push({ [projectField]: { [Op.in]: matchingProjectIds } });
-                }
-                if (searchConditions.length) where[Op.or] = searchConditions;
+                const isTask = model === Tasks;
+                if (!isTask && wants('task_name')) searchConditions.push({ '$task.task_name$': searchMatch });
+                if (matchingProjectIds.length) searchConditions.push({ [isTask ? 'work_request_id' : '$task.work_request_id$']: { [Op.in]: matchingProjectIds } });
+                if (matchingTaskTypeIds.length) searchConditions.push({ [isTask ? 'task_type_id' : '$task.task_type_id$']: { [Op.in]: matchingTaskTypeIds } });
+                if (matchingRequestTypeIds.length) searchConditions.push({ [isTask ? 'request_type_id' : '$task.request_type_id$']: { [Op.in]: matchingRequestTypeIds } });
+                if (!isTask && matchingChangeTypeIssueIds.length) searchConditions.push({ id: { [Op.in]: matchingChangeTypeIssueIds } });
+                // a search term that matches nothing returns no rows (before, it was ignored)
+                where[Op.and] = [...(where[Op.and] || []), searchConditions.length ? { [Op.or]: searchConditions } : sequelize.literal('1 = 0')];
             }
             return where;
         };
 
 
-        const sortDirection = String(sort || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-        const order = [['deadline', sortDirection], ['notification_alert', 'DESC'], ['id', sortDirection]];
+        // Sorting: ?sort_by=<key>&order=asc|desc (sort=asc|desc also sets the direction). Without
+        // sort_by the order is unchanged: deadline, then alerts first, then id.
+        const directionParam = req.query.order ?? sort;
+        const sortDirection = String(directionParam || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+        const sortBy = String(req.query.sort_by || '').trim();
+        const taskPath = kind === 'issues' ? [{ model: Tasks, as: 'task' }] : [];
+        const SORTS = {
+            deadline: ['deadline'], id: ['id'], status: ['status'], created_at: ['created_at'], updated_at: ['updated_at'],
+            start_date: ['start_date'], end_date: ['end_date'], review_stage: ['review_stage'],
+            task_name: kind === 'issues' ? [...taskPath, 'task_name'] : ['task_name'],
+            project_name: [...taskPath, { model: WorkRequests }, 'project_name'],
+            // V2 < V9 < V10 (shorter text first, then the text itself)
+            ...(kind === 'issues' ? { version: [sequelize.fn('LENGTH', sequelize.col('IssueAssignments.version'))] } : {})
+        };
+        if (sortBy && !SORTS[sortBy]) {
+            return res.status(400).json({ success: false, error: `Invalid sort_by. Valid values are: ${Object.keys(SORTS).join(', ')}` });
+        }
+        const order = sortBy
+            ? [[...SORTS[sortBy], sortDirection], ...(sortBy === 'version' ? [['version', sortDirection]] : []), ['id', sortDirection]]
+            : [['deadline', sortDirection], ['notification_alert', 'DESC'], ['id', sortDirection]];
         const { limit, offset } = req.pagination;
         const pageOptions = limit === -1 ? {} : { limit, offset };
 
@@ -3408,10 +3446,18 @@ const getUserWork = async (req, res, kind) => {
             }))
         });
         const userInfo = { id: user.id, name: user.name, email: user.email };
+        // pagination adds total / total_pages (count of all matching rows, search included)
+        const pagination = total => ({
+            ...req.pagination,
+            total,
+            total_pages: limit === -1 ? (total ? 1 : 0) : Math.ceil(total / limit)
+        });
 
         if (kind === 'issues') {
             const issueLinks = await IssueUserAssignments.findAll({ where: { user_id }, attributes: ['issue_assignment_id'], raw: true });
-            const issues = await IssueAssignments.findAll({
+            const { rows: issues, count: issueTotal } = await IssueAssignments.findAndCountAll({
+                distinct: true,
+                col: 'id',
                 where: {
                     ...buildWhere(IssueAssignments, issueStatuses, issueStatusAliases),
                     id: { [Op.in]: issueLinks.map(link => link.issue_assignment_id) }
@@ -3443,7 +3489,7 @@ const getUserWork = async (req, res, kind) => {
                         task: formatTask(issue.task)
                     }))
                 },
-                pagination: req.pagination,
+                pagination: pagination(issueTotal),
                 message: 'User issues retrieved successfully'
             });
         }
@@ -3454,7 +3500,9 @@ const getUserWork = async (req, res, kind) => {
         if (projectConditions[Op.and]) {
             taskWhere[Op.and] = [...(taskWhere[Op.and] || []), ...projectConditions[Op.and]];
         }
-        const tasks = await Tasks.findAll({
+        const { rows: tasks, count: taskTotal } = await Tasks.findAndCountAll({
+            distinct: true,
+            col: 'id',
             where: { ...taskWhere, id: { [Op.in]: taskLinks.map(link => link.task_id) } },
             include: taskIncludes(),
             order,
@@ -3467,7 +3515,7 @@ const getUserWork = async (req, res, kind) => {
                 user: userInfo,
                 tasks: tasks.map(formatTask)
             },
-            pagination: req.pagination,
+            pagination: pagination(taskTotal),
             message: 'User tasks retrieved successfully'
         });
     } catch (error) {

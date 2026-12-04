@@ -16,6 +16,15 @@
 
 const VERSIONS = [
     {
+        version: '1.16.2',
+        date: '2026-12-04',
+        title: 'Search and sorting on a team member\'s tasks and changes',
+        changes: [
+            { type: 'fixed', area: 'Tasks', text: 'Searching a team member\'s tasks or changes now works: the text is matched against the task name, description, project name, brand, client, task type and request type (changes also: version, their task and change type). Results can now be sorted.' },
+            { type: 'api', area: 'API', text: 'GET /manager/assigned-work-requests/user/:user_id/tasks and /issues: `search` alone now searches every field (before it needed `searchFields`); `searchFields` still narrows it and also accepts project_name, brand, user_name, task_type, request_type, task_name, change_type. A search that matches nothing returns no rows. New `sort_by` (deadline, id, status, created_at, updated_at, start_date, end_date, review_stage, task_name, project_name; issues also version, V2 < V10) with `order=asc|desc` (`sort` still sets the direction); invalid sort_by 400. Without sort_by / search the rows are exactly as before. `pagination` adds `total` and `total_pages`.' }
+        ]
+    },
+    {
         version: '1.16.1',
         date: '2026-12-04',
         title: 'Creative Lead works exactly like a Creative Manager',
