@@ -16,6 +16,14 @@
 
 const VERSIONS = [
     {
+        version: '1.14.3',
+        date: '2026-12-03',
+        title: 'Separate task and change lists per user',
+        changes: [
+            { type: 'api', area: 'API', text: 'GET /manager/assigned-work-requests/user/:user_id/tasks now returns only tasks: data = { user, tasks } (the `issues` list and each task\'s nested `issues` were removed). New GET /manager/assigned-work-requests/user/:user_id/issues returns the user\'s changes: data = { user, issues } (same issue fields as before, incl. task_id, dates, review, review_stage and `task`). Both take the same filters (status incl. overdue, review, review_stages, deadline, assigned_to=self, work_request_id), search, sort and page / limit.' }
+        ]
+    },
+    {
         version: '1.14.2',
         date: '2026-12-03',
         title: 'Daily Report: pivot report for the Super Admin',

@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { getAssignedWorkRequests, getAssignedWorkRequestById, acceptWorkRequest, acceptIssueRequest, cancelIssueRequest, deferWorkRequest, updateWorkRequestProject, deleteWorkRequest, cancelWorkRequest, deleteTask, getMyTasks, getAssignableUsers, getTaskTypesByWorkRequest, createTask, getTasksByWorkRequestId, getTaskAnalytics, getMyTeam, getAssignedRequestsWithStatus, getUserTask, updateTask, reviewTaskDocument, reviewIssueDocument, reviewTask, shareForClientReview, assignIssueToUser, getIssueAssignments, completeAllTasksAndIssues, getTaskHistory, getIssueHistory, getCancelPreview } = require('../../controller/managerAssignedController/managerAssignedController');
+const { getAssignedWorkRequests, getAssignedWorkRequestById, acceptWorkRequest, acceptIssueRequest, cancelIssueRequest, deferWorkRequest, updateWorkRequestProject, deleteWorkRequest, cancelWorkRequest, deleteTask, getMyTasks, getAssignableUsers, getTaskTypesByWorkRequest, createTask, getTasksByWorkRequestId, getTaskAnalytics, getMyTeam, getAssignedRequestsWithStatus, getUserTask, getUserIssues, updateTask, reviewTaskDocument, reviewIssueDocument, reviewTask, shareForClientReview, assignIssueToUser, getIssueAssignments, completeAllTasksAndIssues, getTaskHistory, getIssueHistory, getCancelPreview } = require('../../controller/managerAssignedController/managerAssignedController');
 const { authenticateToken } = require('../../middleware/jwtMiddleware');
 const { checkRole } = require('../../middleware/roleMiddleware');
 const filterMiddleware = require('../../middleware/filterMiddleware');
@@ -16,6 +16,7 @@ router.put('/review', authenticateToken, checkRole([1, 2, 3]), ro(req => (req.bo
 router.post('/share-for-client-review', authenticateToken, checkRole([1, 2, 3]), shareForClientReview); // Share task or issue with client for PM review (use task_id or issue_id in body)
 router.get('/work-request/:work_request_id/tasks', authenticateToken, checkRole([1, 2, 3]), getTasksByWorkRequestId); // Get tasks for a specific work request
 router.get('/user/:user_id/tasks', authenticateToken, checkRole([1, 2, 3]), filterMiddleware, paginationMiddleware, searchMiddleware, getUserTask); // Get tasks for a specific user with status filter and pagination
+router.get('/user/:user_id/issues', authenticateToken, checkRole([1, 2, 3]), filterMiddleware, paginationMiddleware, searchMiddleware, getUserIssues); // Get issues (changes) for a specific user, same filters / output as /tasks
 
 // Document review routes
 router.put('/documents/:documentId/review', authenticateToken, checkRole([1, 2, 3]), ro(req => (req.body.review === 'change_request' ? ['taskDocument', req.params.documentId] : null)), reviewTaskDocument); // Review (approve/change_request) a task document

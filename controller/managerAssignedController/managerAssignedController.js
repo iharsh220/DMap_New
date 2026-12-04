@@ -3171,7 +3171,11 @@ const getMyTasks = async (req, res) => {
     }
 };
 
-const getUserTask = async (req, res) => {
+// GET /user/:user_id/tasks  -> { user, tasks }   (tasks assigned to the user, no changes)
+// GET /user/:user_id/issues -> { user, issues }  (changes assigned to the user)
+// Same access check, filters, search, sort and pagination for both.
+const getUserWork = async (req, res, kind) => {
+    const label = kind === 'issues' ? 'issues' : 'tasks';
     try {
         const manager_id = req.user.id;
         const user_id = parseInt(req.params.user_id, 10);
@@ -3358,10 +3362,6 @@ const getUserTask = async (req, res) => {
             return where;
         };
 
-        const [taskLinks, issueLinks] = await Promise.all([
-            TaskAssignments.findAll({ where: { user_id }, attributes: ['task_id'], raw: true }),
-            IssueUserAssignments.findAll({ where: { user_id }, attributes: ['issue_assignment_id'], raw: true })
-        ]);
 
         const sortDirection = String(sort || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
         const order = [['deadline', sortDirection], ['notification_alert', 'DESC'], ['id', sortDirection]];
@@ -3382,47 +3382,6 @@ const getUserTask = async (req, res) => {
             },
             { model: User, as: 'requester', attributes: ['id', 'name', 'email'] }
         ];
-
-        const taskWhere = buildWhere(Tasks, taskStatuses);
-        // Keep the managed-project condition alongside the overdue and search conditions.
-        if (projectConditions[Op.and]) {
-            taskWhere[Op.and] = [...(taskWhere[Op.and] || []), ...projectConditions[Op.and]];
-        }
-        const [tasks, issues] = await Promise.all([
-            Tasks.findAll({
-                where: { ...taskWhere, id: { [Op.in]: taskLinks.map(link => link.task_id) } },
-                include: [
-                    ...taskIncludes(),
-                    {
-                        model: IssueAssignments,
-                        as: 'issueAssignments',
-                        separate: true,
-                        where: { is_deleted: 0 },
-                        include: issueIncludes()
-                    }
-                ],
-                order,
-                ...pageOptions
-            }),
-            IssueAssignments.findAll({
-                where: {
-                    ...buildWhere(IssueAssignments, issueStatuses, issueStatusAliases),
-                    id: { [Op.in]: issueLinks.map(link => link.issue_assignment_id) }
-                },
-                include: [
-                    {
-                        model: Tasks,
-                        as: 'task',
-                        required: true,
-                        where: { is_deleted: 0, ...projectConditions },
-                        include: taskIncludes()
-                    },
-                    ...issueIncludes()
-                ],
-                order,
-                ...pageOptions
-            })
-        ]);
 
         const formatTask = task => ({
             id: task.id,
@@ -3448,37 +3407,81 @@ const getUserTask = async (req, res) => {
                 description: link.issueRegister?.description
             }))
         });
+        const userInfo = { id: user.id, name: user.name, email: user.email };
+
+        if (kind === 'issues') {
+            const issueLinks = await IssueUserAssignments.findAll({ where: { user_id }, attributes: ['issue_assignment_id'], raw: true });
+            const issues = await IssueAssignments.findAll({
+                where: {
+                    ...buildWhere(IssueAssignments, issueStatuses, issueStatusAliases),
+                    id: { [Op.in]: issueLinks.map(link => link.issue_assignment_id) }
+                },
+                include: [
+                    {
+                        model: Tasks,
+                        as: 'task',
+                        required: true,
+                        where: { is_deleted: 0, ...projectConditions },
+                        include: taskIncludes()
+                    },
+                    ...issueIncludes()
+                ],
+                order,
+                ...pageOptions
+            });
+            return res.json({
+                success: true,
+                data: {
+                    user: userInfo,
+                    issues: issues.map(issue => ({
+                        ...formatIssue(issue),
+                        task_id: issue.task_id,
+                        start_date: issue.start_date,
+                        end_date: issue.end_date,
+                        review: issue.review,
+                        review_stage: issue.review_stage,
+                        task: formatTask(issue.task)
+                    }))
+                },
+                pagination: req.pagination,
+                message: 'User issues retrieved successfully'
+            });
+        }
+
+        const taskLinks = await TaskAssignments.findAll({ where: { user_id }, attributes: ['task_id'], raw: true });
+        const taskWhere = buildWhere(Tasks, taskStatuses);
+        // Keep the managed-project condition alongside the overdue and search conditions.
+        if (projectConditions[Op.and]) {
+            taskWhere[Op.and] = [...(taskWhere[Op.and] || []), ...projectConditions[Op.and]];
+        }
+        const tasks = await Tasks.findAll({
+            where: { ...taskWhere, id: { [Op.in]: taskLinks.map(link => link.task_id) } },
+            include: taskIncludes(),
+            order,
+            ...pageOptions
+        });
 
         res.json({
             success: true,
             data: {
-                user: { id: user.id, name: user.name, email: user.email },
-                tasks: tasks.map(task => ({
-                    ...formatTask(task),
-                    issues: (task.issueAssignments || []).map(formatIssue)
-                })),
-                issues: issues.map(issue => ({
-                    ...formatIssue(issue),
-                    task_id: issue.task_id,
-                    start_date: issue.start_date,
-                    end_date: issue.end_date,
-                    review: issue.review,
-                    review_stage: issue.review_stage,
-                    task: formatTask(issue.task)
-                }))
+                user: userInfo,
+                tasks: tasks.map(formatTask)
             },
             pagination: req.pagination,
             message: 'User tasks retrieved successfully'
         });
     } catch (error) {
-        console.error('Error fetching user tasks:', error);
+        console.error(`Error fetching user ${label}:`, error);
         res.status(500).json({
             success: false,
             error: error.message,
-            message: 'Failed to fetch user tasks'
+            message: `Failed to fetch user ${label}`
         });
     }
 };
+
+const getUserTask = (req, res) => getUserWork(req, res, 'tasks');
+const getUserIssues = (req, res) => getUserWork(req, res, 'issues');
 
 const updateTask = async (req, res) => {
     try {
@@ -6482,6 +6485,7 @@ module.exports = {
     getMyTeam,
     getAssignedRequestsWithStatus,
     getUserTask,
+    getUserIssues,
     updateTask,
     reviewTaskDocument,
     reviewIssueDocument,
