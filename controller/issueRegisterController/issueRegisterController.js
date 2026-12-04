@@ -148,7 +148,10 @@ const createIssueAssignment = async (req, res) => {
 
         const actor = req.user || {};
         const actorId = actor.id || null;
-        const actorType = actor.job_role_id === 2 ? 'manager' : actor.job_role_id === 3 ? 'lead' : 'user';
+        // Same labels as historyService: Creative Manager and Creative Lead are both 'manager'
+        // (the token carries jobRole.id; job_role_id is not in it)
+        const actorRoleId = Number(actor.jobRole?.id || actor.job_role_id);
+        const actorType = actorRoleId === 1 ? 'admin' : [2, 3].includes(actorRoleId) ? 'manager' : 'user';
         const actorName = actor.name || null;
         const actorEmail = actor.email || null;
 

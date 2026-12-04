@@ -16,6 +16,17 @@
 
 const VERSIONS = [
     {
+        version: '1.16.1',
+        date: '2026-12-04',
+        title: 'Creative Lead works exactly like a Creative Manager',
+        changes: [
+            { type: 'fixed', area: 'Projects', text: 'A Creative Lead now sees and handles every request of their division, also the ones raised before they became a lead (accept, create and assign tasks, review, share, changes). Before, those older requests were missing for the lead.' },
+            { type: 'improved', area: 'Emails', text: 'The "New work request" and "Work request transferred" emails now go to every Creative Manager and Creative Lead of the division in To (before: leads only in copy, and a transfer went to one manager only).' },
+            { type: 'improved', area: 'Admin panel', text: 'The Task Manager column on Tasks and Changes now also lists the Creative Leads, and changing a project\'s request type in the admin panel gives it to every Creative Manager and Creative Lead of the new division (before: one manager only).' },
+            { type: 'api', area: 'API', text: 'Data: migrations/add_creative_leads_to_work_requests.sql adds every active Creative Lead (role 3) to work_request_managers of every non-deleted request handled by their division (work_request_history action lead_added_to_managers); re-runnable, run it again whenever someone becomes a lead. Change history: actor_type of a change raised by a Creative Manager / Lead is now "manager" (was always "user").' }
+        ]
+    },
+    {
         version: '1.16.0',
         date: '2026-12-04',
         title: 'Leave emails and leave history',

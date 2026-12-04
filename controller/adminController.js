@@ -355,25 +355,25 @@ const updateProject = async (req, res) => {
         }
 
         if (request_type_id !== undefined && request_type_id !== '' && String(oldRequestTypeId) !== String(request_type_id)) {
-            const manager = await sequelize.query(
-                `SELECT DISTINCT u.id, u.name, u.email, u.job_role_id
+            // Every active Creative Manager and Creative Lead of the new request type's divisions, the
+            // same set a new request gets (before: only one manager, leads never)
+            const managers = await sequelize.query(
+                `SELECT DISTINCT u.id
                  FROM request_division_reference rdr
                  JOIN user_divisions ud ON ud.division_id = rdr.division_id
                  JOIN users u ON u.id = ud.user_id
                  WHERE rdr.request_id = :request_type_id
-                   AND u.job_role_id IN (2, 3) -- Creative Manager, else the Creative Lead
+                   AND u.job_role_id IN (2, 3) -- Creative Manager and Creative Lead
                    AND u.account_status = 'active'
-                 ORDER BY u.job_role_id ASC, u.name ASC
-                 LIMIT 1`,
+                 ORDER BY u.id`,
                 { replacements: { request_type_id }, type: sequelize.QueryTypes.SELECT }
             );
 
             await sequelize.query(`DELETE FROM work_request_managers WHERE work_request_id = :id`, { replacements: { id } });
-
-            if (manager.length > 0 && manager[0].id) {
+            for (const manager of managers) {
                 await sequelize.query(
                     `INSERT INTO work_request_managers (work_request_id, manager_id, created_at, updated_at) VALUES (:work_request_id, :manager_id, NOW(), NOW())`,
-                    { replacements: { work_request_id: id, manager_id: manager[0].id }, type: sequelize.QueryTypes.INSERT }
+                    { replacements: { work_request_id: id, manager_id: manager.id }, type: sequelize.QueryTypes.INSERT }
                 );
             }
         }
@@ -3578,7 +3578,7 @@ const getTaskDetailsData = async (req, res) => {
                             JOIN job_role jr
                                 ON jr.id = mu4.job_role_id
                             WHERE ta4.task_id = t.id
-                              AND jr.role_title = 'Creative Manager'
+                              AND jr.id IN (2, 3) /* Creative Manager and Creative Lead */
                         ),
                         ''
                     ),
@@ -4795,7 +4795,7 @@ const getIssueDetailsData = async (req, res) => {
                               JOIN job_role jr
                                   ON jr.id = mu4.job_role_id
                               WHERE iua3.issue_assignment_id = ia.id AND iua3.user_id <> COALESCE(ia.requested_by_user_id, 0)
-                                AND jr.role_title = 'Creative Manager'
+                                AND jr.id IN (2, 3) /* Creative Manager and Creative Lead */
                           ),
                       ''),
                       'N/A'

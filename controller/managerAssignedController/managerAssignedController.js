@@ -1626,9 +1626,9 @@ const deferWorkRequest = async (req, res) => {
                 relatedManagerId: manager_id
             });
 
-            // Use the first manager (Creative Manager) for the transfer email
-            const newManager = newManagersAndLeads.find(m => m.User.job_role_id === 2)?.User ||
-                newManagersAndLeads[0].User;
+            // Transfer email to every new Creative Manager and Creative Lead (a lead is treated
+            // exactly like a manager, owner 2026-12-04; before, only one manager got it)
+            const newManagerEmails = [...new Set(newManagersAndLeads.map(m => m.User.email).filter(Boolean))];
 
             // Send transfer email to new manager
             const user = await User.findByPk(workRequest.user_id, {
@@ -1677,8 +1677,8 @@ const deferWorkRequest = async (req, res) => {
                 }
 
                 await sendMail({
-                    to: newManager.email,
-                    cc: ccEmails.join(','),
+                    to: newManagerEmails.join(','),
+                    cc: ccEmails.filter(email => !newManagerEmails.includes(email)).join(','),
                     subject: 'Work Request Transferred to You',
                     html
                 });

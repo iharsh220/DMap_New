@@ -324,9 +324,9 @@ const createWorkRequest = async (req, res) => {
                 html: userEmailHtml
             });
 
-            // Email to managers (with leads in CC)
-            const managerEmails = managers.map(m => m.email);
-            const leadEmails = creativeLeads.map(l => l.email);
+            // Email to every Creative Manager and Creative Lead of the division (a lead is treated
+            // exactly like a manager, owner 2026-12-04; before, leads were only in CC)
+            const managerEmails = [...new Set(allAssignees.map(m => m.email).filter(Boolean))];
 
             // Fetch full user details for the email
             const fullUserDetails = await User.findByPk(req.user.id, {
@@ -368,7 +368,6 @@ const createWorkRequest = async (req, res) => {
 
             await sendMail({
                 to: managerEmails.join(','),
-                cc: leadEmails.join(','),
                 subject: 'New Work Request Submitted',
                 html: managerEmailHtml
             });
