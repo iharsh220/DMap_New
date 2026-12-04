@@ -42,14 +42,28 @@ try {
   console.error('Failed to create mail queue:', queueError);
 }
 
+// Sender display name: 'D-Map Alerts' unless the job sets fromName (e.g. 'D-Map Leave').
+// Only plain text is kept, so a name can never break the From header.
+const senderName = (name) => String(name || '').replace(/[^A-Za-z0-9 .&()-]/g, '').trim().slice(0, 60) || 'D-Map Alerts';
+
+// Callbacks told about the final result of every job (sent, or failed after the last retry),
+// e.g. to write the leave email log. A callback error never affects the mail worker.
+const resultHandlers = [];
+const onMailResult = (handler) => { resultHandlers.push(handler); };
+const notifyResult = (job, result, error) => {
+  for (const handler of resultHandlers) {
+    Promise.resolve().then(() => handler(job, result, error)).catch(err => console.error('Mail result handler:', err.message));
+  }
+};
+
 // Worker to process mail jobs (runs inside the API process)
 let mailWorker = null;
 try {
   mailWorker = new Worker('mail-queue', async (job) => {
-    const { to, cc, subject, text, html } = job.data;
+    const { to, cc, subject, text, html, fromName } = job.data;
 
     const mailOptions = {
-      from: 'D-Map Alerts <' + process.env.EMAIL_USER + '>',
+      from: senderName(fromName) + ' <' + process.env.EMAIL_USER + '>',
       to,
       cc,
       subject,
@@ -71,13 +85,16 @@ try {
 }
 
 if (mailWorker) {
-  mailWorker.on('completed', (job) => {
+  mailWorker.on('completed', (job, result) => {
     console.log(`✅ Mail job ${job.id} sent to ${job.data.to}`);
+    notifyResult(job, result, null);
   });
 
   mailWorker.on('failed', (job, err) => {
     const attempts = job ? `${job.attemptsMade}/${job.opts.attempts || 1}` : '';
     console.error(`❌ FAILED TO SEND MAIL JOB ${job?.id} to ${job?.data?.to} (attempt ${attempts}):`, err.message);
+    // only the final failure counts (earlier attempts are retried)
+    if (job && job.attemptsMade >= (job.opts.attempts || 1)) notifyResult(job, null, err);
   });
 
   mailWorker.on('error', (err) => {
@@ -102,4 +119,4 @@ const sendMail = async (mailData) => {
   }
 };
 
-module.exports = { sendMail };
+module.exports = { sendMail, onMailResult };

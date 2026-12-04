@@ -16,6 +16,16 @@
 
 const VERSIONS = [
     {
+        version: '1.16.0',
+        date: '2026-12-04',
+        title: 'Leave emails and leave history',
+        changes: [
+            { type: 'new', area: 'Leaves', text: 'When a leave is added, an email "Leave applied" goes from D-Map Leave to the employee, with their managers and the leave administrator in copy. When a manager adds their own leave, only the leave administrator is in copy. After saving you see who the email went to.' },
+            { type: 'new', area: 'Leaves', text: 'Every leave that is added, edited or deleted, and every leave email (queued, delivered or failed), is now recorded. The Super Admin sees it with the new History button on each leave.' },
+            { type: 'api', area: 'API', text: 'POST /datatable/admin/leaves adds `email: { status: queued | failed, to, cc }` to the response. New GET /datatable/admin/leaves/:id/logs (Super Admin only): the leave_logs rows of a leave, newest first (created / updated / deleted with actor, on_behalf, previous_data / changes / next_data; email_queued / email_sent / email_failed with To, CC, subject, job id, message id, error). CC address: env LEAVE_CC_EMAIL (default sandesh.pujari@alembic.co.in). Needs migrations/create_leave_logs.sql. Edits, deletes and the Excel import send no email.' }
+        ]
+    },
+    {
         version: '1.15.0',
         date: '2026-12-04',
         title: 'Leaves for everyone',

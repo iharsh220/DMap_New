@@ -8,7 +8,7 @@ const workReports = require('../controller/workReportController');
 const { reportAccess, getReportData, postReportAction, uploadHighlight, generateReport, downloadReport, highlightImage } = require('../controller/weeklyReportController');
 const { cachedAdminData, invalidateAdminCache } = require('../services/adminCacheService');
 const { blockIfProjectCancelled: ro } = require('../services/projectCancellationService'); // a cancelled project is read-only
-const { getAdminData, getAllFeedback, getClientsData,getTaskDetailsData, getTasksForWorkRequest, getIssueDetailsData, getWorkRequestTasksData, getDeletePreview, deleteProject, deleteClient, deleteTask, deleteIssue, getAllLeaves, getLeaveById, createLeave, updateLeave, deleteLeave, getLeaveKpis, getLeaveUsers, getUserDivision, uploadLeaves, exportLeavesCsv, exportLeavesExcel, getEditData, getRequestTypes, getProjectTypesByProject, getCreativeManagerByProject, updateProject, updateClient, updateTask, updateIssue, getMasterCardData, uploadMasterCard, updateMasterCard, deleteMasterCard, sseProgress, updateMasterCardField, getFinancialYears, getFilterOptions, getOverviewData } = require('../controller/adminController');
+const { getAdminData, getAllFeedback, getClientsData,getTaskDetailsData, getTasksForWorkRequest, getIssueDetailsData, getWorkRequestTasksData, getDeletePreview, deleteProject, deleteClient, deleteTask, deleteIssue, getAllLeaves, getLeaveLogs, getLeaveById, createLeave, updateLeave, deleteLeave, getLeaveKpis, getLeaveUsers, getUserDivision, uploadLeaves, exportLeavesCsv, exportLeavesExcel, getEditData, getRequestTypes, getProjectTypesByProject, getCreativeManagerByProject, updateProject, updateClient, updateTask, updateIssue, getMasterCardData, uploadMasterCard, updateMasterCard, deleteMasterCard, sseProgress, updateMasterCardField, getFinancialYears, getFilterOptions, getOverviewData } = require('../controller/adminController');
 
 // Every admin API call needs a valid access token. Only the HTML pages, their shared
 // CSS/JS and the upload progress streams (EventSource cannot send headers; they are
@@ -239,6 +239,7 @@ router.get('/admin/leaves/users/:userId/division', getUserDivision);
 router.get('/admin/leaves/kpis', adminOnly, getLeaveKpis);
 router.get('/admin/leaves/export/excel', adminOnly, exportLeavesExcel);
 router.get('/admin/leaves/export/csv', adminOnly, exportLeavesCsv);
+router.get('/admin/leaves/:id/logs', adminOnly, getLeaveLogs); // audit log of one leave (changes + emails)
 router.get('/admin/leaves/:id', getLeaveById);
 router.post('/admin/leaves', createLeave);
 router.put('/admin/leaves/:id', updateLeave);

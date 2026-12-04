@@ -800,6 +800,12 @@ const leaveDaysCount = (fromDate, toDate, dayType) => {
     return dayType === 'Half day' ? days * 0.5 : days;
 };
 
+const { logLeaveChange, sendLeaveAppliedEmail } = require('../services/leaveService');
+const leaveBaseUrl = req => {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    return `${proto}://${req.get('host')}${String(process.env.BASE_ROUTE || '').replace(/\/$/, '')}`;
+};
+
 const getAllLeaves = async (req, res) => {
     try {
         const { startDate, endDate, userId, leaveDayType, leaveType, status, leaveReason, vertical, year, month } = req.query;
@@ -1156,24 +1162,32 @@ const createLeave = async (req, res) => {
             calculatedDays = leaveDaysCount(from_date, effectiveToDate, leave_day_type);
         }
 
-        const leave = await Leave.create({
-            from_date,
-            to_date: effectiveToDate,
-            user_id,
-            leave_day_type,
-            leave_type,
-            status,
-            leave_reason,
-            remark,
-            day,
-            checker_remark,
-            month,
-            year,
-            vertical,
-            days_count: calculatedDays
+        // The leave and its 'created' log row are saved together
+        const leave = await sequelize.transaction(async transaction => {
+            const row = await Leave.create({
+                from_date,
+                to_date: effectiveToDate,
+                user_id,
+                leave_day_type,
+                leave_type,
+                status,
+                leave_reason,
+                remark,
+                day,
+                checker_remark,
+                month,
+                year,
+                vertical,
+                days_count: calculatedDays
+            }, { transaction });
+            await logLeaveChange({ req, action: 'created', after: row, transaction });
+            return row;
         });
 
-        res.json({ success: true, data: leave, message: 'Leave created successfully' });
+        // "Leave applied" email to the employee, cc their managers + the leave admin (logged; never throws)
+        const email = await sendLeaveAppliedEmail({ req, leave, baseUrl: leaveBaseUrl(req) });
+
+        res.json({ success: true, data: leave, email: { status: email.status, to: email.to, cc: email.cc }, message: 'Leave created successfully' });
     } catch (error) {
         console.error('Error creating leave:', error);
         res.status(500).json({ error: 'Internal server error' });
@@ -1186,7 +1200,7 @@ const updateLeave = async (req, res) => {
         const { from_date, to_date, leave_day_type, leave_type, status, leave_reason, remark, vertical, days_count } = req.body;
         // Only leaves the caller may edit (own; manager: team; Super Admin: all). The employee of a
         // leave never changes; checker remark only by the Super Admin; "reason" is kept as it was.
-        const existing = await Leave.findOne({ where: { id, is_deleted: 0 }, attributes: ['id', 'user_id', 'checker_remark'] });
+        const existing = await Leave.findOne({ where: { id, is_deleted: 0 } });
         if (!existing || !leaveAllowed(await leaveWriteIds(req), existing.user_id)) {
             return res.status(404).json({ success: false, error: 'Leave not found' });
         }
@@ -1221,30 +1235,36 @@ const updateLeave = async (req, res) => {
             calculatedDays = leaveDaysCount(from_date, effectiveToDate, leave_day_type);
         }
 
-        const [affectedRows] = await Leave.update(
-            {
-                from_date,
-                to_date: effectiveToDate,
-                leave_day_type,
-                leave_type,
-                status,
-                leave_reason,
-                remark,
-                day,
-                checker_remark,
-                month,
-                year,
-                vertical,
-                days_count: calculatedDays
-            },
-            { where: { id, is_deleted: 0 } }
-        );
+        // The update and its 'updated' log row (changed fields only) are saved together
+        const updatedLeave = await sequelize.transaction(async transaction => {
+            const [affectedRows] = await Leave.update(
+                {
+                    from_date,
+                    to_date: effectiveToDate,
+                    leave_day_type,
+                    leave_type,
+                    status,
+                    leave_reason,
+                    remark,
+                    day,
+                    checker_remark,
+                    month,
+                    year,
+                    vertical,
+                    days_count: calculatedDays
+                },
+                { where: { id, is_deleted: 0 }, transaction }
+            );
+            if (affectedRows === 0) return null;
+            const after = await Leave.findByPk(id, { transaction });
+            await logLeaveChange({ req, action: 'updated', before: existing, after, transaction });
+            return after;
+        });
 
-        if (affectedRows === 0) {
+        if (!updatedLeave) {
             return res.status(404).json({ success: false, error: 'Leave not found' });
         }
 
-        const updatedLeave = await Leave.findByPk(id);
         res.json({ success: true, data: updatedLeave, message: 'Leave updated successfully' });
     } catch (error) {
         console.error('Error updating leave:', error);
@@ -1255,14 +1275,34 @@ const updateLeave = async (req, res) => {
 const deleteLeave = async (req, res) => {
     try {
         const { id } = req.params;
-        const existing = await Leave.findOne({ where: { id, is_deleted: 0 }, attributes: ['id', 'user_id'] });
+        const existing = await Leave.findOne({ where: { id, is_deleted: 0 } });
         if (!existing || !leaveAllowed(await leaveWriteIds(req), existing.user_id)) {
             return res.status(404).json({ success: false, error: 'Leave not found' });
         }
-        await Leave.update({ is_deleted: 1 }, { where: { id } });
+        await sequelize.transaction(async transaction => {
+            await Leave.update({ is_deleted: 1 }, { where: { id }, transaction });
+            await logLeaveChange({ req, action: 'deleted', before: existing, after: { ...existing.toJSON(), is_deleted: 1 }, transaction });
+        });
         res.json({ success: true, message: 'Leave soft deleted successfully' });
     } catch (error) {
         console.error('Error deleting leave:', error);
+        res.status(500).json({ error: 'Internal server error' });
+    }
+};
+
+// Log of one leave (changes and emails), newest first. Super Admin only (route guard).
+const getLeaveLogs = async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isInteger(id) || id < 1) return res.status(400).json({ success: false, error: 'Invalid leave id' });
+        const rows = await sequelize.query(
+            `SELECT * FROM leave_logs WHERE leave_ref_id = :id ORDER BY created_at DESC, id DESC`,
+            { replacements: { id }, type: sequelize.QueryTypes.SELECT }
+        );
+        const parse = v => { if (v === null || v === undefined || typeof v === 'object') return v; try { return JSON.parse(v); } catch (e) { return v; } };
+        res.json({ success: true, data: rows.map(r => ({ ...r, previous_data: parse(r.previous_data), changes: parse(r.changes), next_data: parse(r.next_data) })) });
+    } catch (error) {
+        console.error('Error fetching leave logs:', error);
         res.status(500).json({ error: 'Internal server error' });
     }
 };
@@ -7895,6 +7935,7 @@ module.exports = {
     deleteTask,
     deleteIssue,
     getAllLeaves,
+    getLeaveLogs,
     getLeaveById,
     createLeave,
     updateLeave,

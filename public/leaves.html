@@ -129,7 +129,7 @@ document.addEventListener('DOMContentLoaded', function () {
         rowActions: [
             { icon: 'pencil', label: 'Edit leave', onClick: row => editLeave(row.id) },
             { icon: 'trash3', label: 'Delete leave', tone: 'danger', onClick: row => deleteLeave(row) }
-        ]
+        ].concat(admin ? [{ icon: 'clock-history', label: 'History (changes and emails)', onClick: row => showLogs(row) }] : [])
     });
     // Managers: the My / Team tabs sit below the KPI cards, above the search bar
     if (tabs) mount.querySelector('.dm-grid').before(tabs);
@@ -235,9 +235,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (data.leave_day_type === 'WFH' && Math.round((new Date(data.to_date) - new Date(data.from_date)) / 864e5) + 1 > 2) { D.toast('WFH is allowed for at most 2 days', 'warning'); return; }
                 D.setBusy(btn, true, 'Saving…');
                 try {
-                    await D.api(isEdit ? 'leaves/' + encodeURIComponent(leave.id) : 'leaves', { method: isEdit ? 'PUT' : 'POST', body: data });
+                    const res = await D.api(isEdit ? 'leaves/' + encodeURIComponent(leave.id) : 'leaves', { method: isEdit ? 'PUT' : 'POST', body: data });
                     dlg.close();
-                    D.toast(isEdit ? 'Leave updated' : 'Leave added');
+                    const mail = res && res.email;
+                    if (isEdit) D.toast('Leave updated');
+                    else if (mail && mail.status === 'queued') D.toast(`Leave added. Email sent to ${mail.to}${mail.cc && mail.cc.length ? ', cc ' + mail.cc.join(', ') : ''}`, 'success', 6000);
+                    else D.toast('Leave added, but the email could not be sent' + (mail && mail.error ? ': ' + mail.error : ''), 'warning', 6000);
                     grid.reload();
                 } catch (err) {
                     D.setBusy(btn, false);
@@ -245,6 +248,27 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             } }]
         });
+    }
+
+    // Super Admin: everything logged for one leave (add / edit / delete and the email steps)
+    const LOG_LABELS = { created: 'Added', updated: 'Edited', deleted: 'Deleted', email_queued: 'Email queued', email_sent: 'Email delivered', email_failed: 'Email failed' };
+    async function showLogs(row) {
+        let logs = [];
+        try { logs = (await D.api('leaves/' + encodeURIComponent(row.id) + '/logs')).data || []; }
+        catch (err) { D.toast('Could not load the history: ' + err.message, 'danger'); return; }
+        const e = D.esc;
+        const changeText = c => Object.entries(c || {}).map(([k, v]) => `${e(k)}: ${e(v.from ?? '–')} → ${e(v.to ?? '–')}`).join('<br>');
+        const html = !logs.length ? '<p style="color:var(--text-3)">Nothing logged for this leave yet.</p>' : '<div style="display:grid;gap:10px">' + logs.map(l => `
+<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px">
+  <div style="display:flex;justify-content:space-between;gap:8px;font-weight:600"><span>${e(LOG_LABELS[l.action] || l.action)}</span><span style="font-weight:400;color:var(--text-3);font-size:12.5px">${e(D.fmt.datetime(l.created_at) || l.created_at)}</span></div>
+  <div style="font-size:12.5px;color:var(--text-2);margin-top:4px">
+    ${l.actor_name ? 'By ' + e(l.actor_name) + (l.actor_role ? ' (' + e(l.actor_role) + ')' : '') + (Number(l.on_behalf) ? ' for the employee' : '') : (l.action.startsWith('email') ? 'Mail server' : '')}
+    ${l.email_to ? '<br>To: ' + e(l.email_to) : ''}${l.email_cc ? '<br>CC: ' + e(l.email_cc) : ''}${l.email_subject ? '<br>Subject: ' + e(l.email_subject) : ''}
+    ${l.error ? '<br><span style="color:var(--danger)">' + e(l.error) + '</span>' : ''}
+    ${l.action === 'updated' ? '<br>' + changeText(l.changes) : ''}
+  </div>
+</div>`).join('') + '</div>';
+        D.modal({ title: 'Leave history', subtitle: `${(row.user && row.user.name) || ''} · ${row.leave_day_type || ''} · ${D.fmt.date(row.from_date) || row.from_date}`, icon: 'clock-history', size: 'lg', body: html, actions: [{ label: 'Close' }] });
     }
 
     async function deleteLeave(row) {
