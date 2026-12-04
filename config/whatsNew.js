@@ -16,6 +16,20 @@
 
 const VERSIONS = [
     {
+        version: '1.15.0',
+        date: '2026-12-04',
+        title: 'Leaves for everyone',
+        changes: [
+            { type: 'new', area: 'Leaves', text: 'Everyone can now open Leaves (sidebar → Reports) to add, edit and delete their own leaves.' },
+            { type: 'new', area: 'Leaves', text: 'Managers get two tabs: "My leaves" (only their own) and "Team leaves" (their own and their team\'s). In Team leaves they can add a leave for a team member and edit or delete the team\'s leaves.' },
+            { type: 'improved', area: 'Leaves', text: 'The Super Admin now sees the leaves of all users and can add a leave for any active user.' },
+            { type: 'improved', area: 'Leaves', text: 'The optional "Reason" field was removed from the leave form and the table. The Leave reason list stays.' },
+            { type: 'improved', area: 'Leaves', text: 'Days of a leave no longer count Saturdays and Sundays (e.g. a full-day leave from Friday 4 to Wednesday 9 December is 4 days). Short Hours and WFH now count 1 per day (before 0), Half day 0.5, Full day 1. Leaves saved earlier keep their old count until they are edited.' },
+            { type: 'new', area: 'Leaves', text: 'New day type "Optional Leave": one day, counts 1 (leave reason Optional).' },
+            { type: 'api', area: 'API', text: 'Leaves APIs (/datatable/admin/leaves/data, /users, /users/:id/division, GET/PUT/DELETE /leaves/:id, POST /leaves) are open to every logged-in user and scoped by role: Super Admin all users; managers (roles 2, 3) own leaves, or with ?view=team themselves + users sharing one of their divisions (add / edit / delete for that team); everyone else own leaves only (403 / 404 otherwise). POST without user_id = yourself; inactive employees 400; leave_day_type may be \'Optional Leave\' (one day; needs migrations/alter_leaves_optional_leave.sql), unknown day types 400; days_count is computed by the API (working days Monday–Friday, Half day × 0.5); summary adds `optional`. `reason` is no longer saved (kept unchanged on edit); checker_remark only by the Super Admin; the employee of a leave never changes on edit. KPIs, Excel/CSV export endpoints and upload stay Super Admin only.' }
+        ]
+    },
+    {
         version: '1.14.3',
         date: '2026-12-03',
         title: 'Separate task and change lists per user',

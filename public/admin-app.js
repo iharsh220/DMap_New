@@ -220,6 +220,8 @@
         { section: 'Reports', items: [
             // Work report: everyone adds their own entries; managers also see their team's; Super Admin views / edits / deletes all
             { page: 'work-report', label: 'Daily Report', icon: 'file-earmark-bar-graph' },
+            // Leaves: everyone (own leaves); managers also their team; Super Admin everyone
+            { page: 'leaves', label: 'Leaves', icon: 'calendar2-week' },
             { page: 'reports', hash: 'client', label: 'Client work', icon: 'briefcase', reportsOnly: true },
             { page: 'reports', hash: 'init', label: 'Initiatives', icon: 'lightbulb', reportsOnly: true },
             { page: 'reports', hash: 'extra', label: 'Highlight & notes', icon: 'stars', reportsOnly: true },
@@ -232,7 +234,6 @@
         // Manage pages (and Raw data above) are for the super admin only (their APIs are role-checked too)
         { section: 'Manage', adminOnly: true, items: [
             { page: 'feedback', label: 'Feedback', icon: 'chat-square-heart' },
-            { page: 'leaves', label: 'Leaves', icon: 'calendar2-week' },
             { page: 'master-card', label: 'Rate card', icon: 'credit-card-2-front' }
         ] }
     ];

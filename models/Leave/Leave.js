@@ -21,7 +21,7 @@ const Leave = sequelize.define('Leave', {
     allowNull: false,
   },
   leave_day_type: {
-    type: DataTypes.ENUM('Full day', 'Half day', 'Short Hours', 'WFH'),
+    type: DataTypes.ENUM('Full day', 'Half day', 'Short Hours', 'WFH', 'Optional Leave'),
     allowNull: false,
     defaultValue: 'Full day',
   },

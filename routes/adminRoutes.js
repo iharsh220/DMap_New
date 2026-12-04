@@ -30,7 +30,7 @@ router.use((req, res, next) => {
     return authenticateToken(req, res, next);
 });
 
-// The "Manage" pages (feedback, leaves, rate card) and Raw data are for the super admin only.
+// The "Manage" pages (feedback, rate card) and Raw data are for the super admin only (Leaves: see below).
 // Their HTML stays public like the other pages (admin-app.js sends other roles to the
 // overview); every API behind them needs role 1. The upload progress streams stay
 // public (see above): only an admin can start an upload and get its job id.
@@ -231,16 +231,18 @@ router.get('/admin/feedback', (req, res) => {
 router.get('/admin/feedback/data', adminOnly, paginationMiddleware, getAllFeedback);
 
 // API endpoint for leaves data
-router.get('/admin/leaves/data', adminOnly, paginationMiddleware, getAllLeaves);
-router.get('/admin/leaves/users', adminOnly, paginationMiddleware, getLeaveUsers);
-router.get('/admin/leaves/users/:userId/division', adminOnly, getUserDivision);
+// Leaves: every logged-in user (own leaves; managers also their team via ?view=team; Super Admin all).
+// The controller scopes every list / read / write by role; KPIs, file exports and upload stay Super Admin.
+router.get('/admin/leaves/data', paginationMiddleware, getAllLeaves);
+router.get('/admin/leaves/users', paginationMiddleware, getLeaveUsers);
+router.get('/admin/leaves/users/:userId/division', getUserDivision);
 router.get('/admin/leaves/kpis', adminOnly, getLeaveKpis);
 router.get('/admin/leaves/export/excel', adminOnly, exportLeavesExcel);
 router.get('/admin/leaves/export/csv', adminOnly, exportLeavesCsv);
-router.get('/admin/leaves/:id', adminOnly, getLeaveById);
+router.get('/admin/leaves/:id', getLeaveById);
 router.post('/admin/leaves', createLeave);
-router.put('/admin/leaves/:id', adminOnly, updateLeave);
-router.delete('/admin/leaves/:id', adminOnly, deleteLeave);
+router.put('/admin/leaves/:id', updateLeave);
+router.delete('/admin/leaves/:id', deleteLeave);
 router.post('/admin/leaves/upload', adminOnly, uploadLeaves);
 router.get('/admin/leaves/upload/progress/:jobId', sseProgress);
 

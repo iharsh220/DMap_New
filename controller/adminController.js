@@ -757,6 +757,49 @@ const deleteIssue = async (req, res) => {
     }
 };
 
+// ---------------- Leaves: who sees and edits whose leaves (owner, 2026-12-04) ----------------
+// Super Admin: every user's leaves. Managers (roles 2, 3): "My leaves" (own) and "Team leaves"
+// (?view=team: themselves + everyone sharing one of their divisions), and may add / edit / delete
+// leaves of that team. Everyone else: only their own leaves.
+const LEAVE_MANAGER_ROLES = [2, 3];
+const leaveRole = req => Number(req.user?.jobRole?.id);
+const isLeaveAdmin = req => leaveRole(req) === 1;
+const isLeaveManager = req => LEAVE_MANAGER_ROLES.includes(leaveRole(req));
+const leaveTeamIds = async userId => (await sequelize.query(
+    `SELECT DISTINCT ud.user_id AS id FROM user_divisions mine
+     JOIN user_divisions ud ON ud.division_id = mine.division_id
+     WHERE mine.user_id = :userId`,
+    { replacements: { userId }, type: sequelize.QueryTypes.SELECT }
+)).map(r => Number(r.id)).concat(Number(userId)).filter((id, i, all) => all.indexOf(id) === i);
+// user ids whose leaves this request may list: null = everyone (Super Admin)
+const leaveViewIds = async req => {
+    if (isLeaveAdmin(req)) return null;
+    if (isLeaveManager(req) && req.query.view === 'team') return leaveTeamIds(req.user.id);
+    return [Number(req.user.id)];
+};
+// user ids whose leaves this user may add / edit / delete: null = everyone (Super Admin)
+const leaveWriteIds = async req => {
+    if (isLeaveAdmin(req)) return null;
+    if (isLeaveManager(req)) return leaveTeamIds(req.user.id);
+    return [Number(req.user.id)];
+};
+const leaveAllowed = (ids, userId) => ids === null || ids.includes(Number(userId));
+// Day types: Full day and WFH may span days; Half day, Short Hours and Optional Leave are one day.
+const LEAVE_DAY_TYPES = ['Full day', 'Half day', 'Short Hours', 'WFH', 'Optional Leave'];
+// Days of a leave (owner, 2026-12-04): Saturdays and Sundays are not counted; Half day = 0.5 per
+// working day, every other day type = 1 per working day. Dates are YYYY-MM-DD (read as UTC).
+const leaveDaysCount = (fromDate, toDate, dayType) => {
+    const from = Date.parse(String(fromDate).slice(0, 10));
+    const to = Date.parse(String(toDate).slice(0, 10));
+    if (Number.isNaN(from) || Number.isNaN(to) || to < from) return null;
+    let days = 0;
+    for (let t = from; t <= to && t - from < 400 * 864e5; t += 864e5) {
+        const weekday = new Date(t).getUTCDay();
+        if (weekday !== 0 && weekday !== 6) days += 1;
+    }
+    return dayType === 'Half day' ? days * 0.5 : days;
+};
+
 const getAllLeaves = async (req, res) => {
     try {
         const { startDate, endDate, userId, leaveDayType, leaveType, status, leaveReason, vertical, year, month } = req.query;
@@ -774,10 +817,16 @@ const getAllLeaves = async (req, res) => {
         if (year) where.year = year;
         if (month) where.month = month;
 
+        // Scope by role: Super Admin all users, manager own / team, everyone else own
+        const viewIds = await leaveViewIds(req);
+        if (viewIds !== null) {
+            where[Op.and] = [{ user_id: { [Op.in]: viewIds } }];
+        }
+
         // Count before adding search (for recordsTotal); same user join as the listed rows
         const recordsTotal = await Leave.count({
             where,
-            include: [{ model: User, as: 'user', attributes: [], where: { department_id: 9, account_status: 'active' }, required: true }]
+            include: [{ model: User, as: 'user', attributes: [], required: true }]
         });
 
         // ---------------------------------------
@@ -814,7 +863,7 @@ const getAllLeaves = async (req, res) => {
             month: 'month',
             year: 'year'
         }));
-        if (conditions.length) where[Op.and] = conditions;
+        if (conditions.length) where[Op.and] = [...(where[Op.and] || []), ...conditions];
 
         const dir = String(req.query.order_dir || '').toUpperCase();
         const sortable = ['id', 'user_id', 'from_date', 'to_date', 'day', 'leave_day_type', 'leave_type', 'status',
@@ -825,16 +874,12 @@ const getAllLeaves = async (req, res) => {
             else if (sortable.includes(req.query.order_column)) orderClause = [[req.query.order_column, dir], ['id', 'DESC']];
         }
 
-        // Only leaves of active users in department 9 are listed; count with the same join so
-        // pagination matches the rows
+        // Leaves of every user in the caller's scope (existing leaves of inactive users stay
+        // visible); count with the same join so pagination matches the rows
         const userInclude = {
             model: User,
             as: 'user',
             attributes: ['id', 'name', 'email'],
-            where: {
-                department_id: 9,
-                account_status: 'active'
-            },
             required: true
         };
         const countInclude = { ...userInclude, attributes: [] };
@@ -865,6 +910,7 @@ const getAllLeaves = async (req, res) => {
             half_day: sumWhere(row => row.leave_day_type === 'Half day'),
             short_hours: sumWhere(row => row.leave_day_type === 'Short Hours'),
             wfh: sumWhere(row => row.leave_day_type === 'WFH'),
+            optional: sumWhere(row => row.leave_day_type === 'Optional Leave'),
             planned: sumWhere(row => row.leave_type === 'Planned'),
             unplanned: sumWhere(row => row.leave_type === 'Unplanned'),
             informed: sumWhere(row => row.status === 'Inform'),
@@ -1052,7 +1098,7 @@ const getLeaveById = async (req, res) => {
             ]
         });
 
-        if (!leave) {
+        if (!leave || !leaveAllowed(await leaveWriteIds(req), leave.user_id)) {
             return res.status(404).json({ success: false, error: 'Leave not found' });
         }
 
@@ -1065,8 +1111,25 @@ const getLeaveById = async (req, res) => {
 
 const createLeave = async (req, res) => {
     try {
-        const { from_date, to_date, user_id, leave_day_type, leave_type, status, leave_reason, remark, checker_remark, vertical, days_count, reason } = req.body;
+        const { from_date, to_date, leave_day_type, leave_type, status, leave_reason, remark, vertical, days_count } = req.body;
+        // Everyone adds their own leave; a manager also for the team, Super Admin for anyone.
+        // Only active users; the optional free-text "reason" is no longer taken (owner, 2026-12-04).
+        const user_id = [undefined, null, ''].includes(req.body.user_id) ? Number(req.user.id) : parseInt(req.body.user_id, 10);
+        if (!Number.isInteger(user_id) || user_id < 1) {
+            return res.status(400).json({ success: false, error: 'Invalid employee' });
+        }
+        if (!leaveAllowed(await leaveWriteIds(req), user_id)) {
+            return res.status(403).json({ success: false, error: 'You can add leaves only for yourself' + (isLeaveManager(req) ? ' and your team' : '') });
+        }
+        const employee = await User.findByPk(user_id, { attributes: ['id', 'account_status'] });
+        if (!employee || employee.account_status !== 'active') {
+            return res.status(400).json({ success: false, error: 'This employee is not active' });
+        }
+        const checker_remark = isLeaveAdmin(req) ? req.body.checker_remark : null;
 
+        if (!LEAVE_DAY_TYPES.includes(leave_day_type)) {
+            return res.status(400).json({ success: false, error: 'Invalid day type. Valid values are: ' + LEAVE_DAY_TYPES.join(', ') });
+        }
         let effectiveToDate = to_date;
         if (leave_day_type !== 'Full day' && leave_day_type !== 'WFH' && from_date) {
             effectiveToDate = from_date;
@@ -1087,16 +1150,10 @@ const createLeave = async (req, res) => {
         const year = calcDate.getFullYear();
         const day = calcDate.toLocaleString('default', { weekday: 'long' });
 
+        // Saturdays / Sundays not counted; Half day 0.5, every other day type 1 per working day
         let calculatedDays = days_count;
         if (from_date && effectiveToDate) {
-            const from = new Date(from_date);
-            const to = new Date(effectiveToDate);
-            const deltaDays = Math.ceil((to - from) / (1000 * 60 * 60 * 24)) + 1;
-            if (leave_day_type === 'Half day' || leave_day_type === 'Short Hours') {
-                calculatedDays = deltaDays * 0.5;
-            } else {
-                calculatedDays = deltaDays;
-            }
+            calculatedDays = leaveDaysCount(from_date, effectiveToDate, leave_day_type);
         }
 
         const leave = await Leave.create({
@@ -1113,8 +1170,7 @@ const createLeave = async (req, res) => {
             month,
             year,
             vertical,
-            days_count: calculatedDays,
-            reason
+            days_count: calculatedDays
         });
 
         res.json({ success: true, data: leave, message: 'Leave created successfully' });
@@ -1127,8 +1183,18 @@ const createLeave = async (req, res) => {
 const updateLeave = async (req, res) => {
     try {
         const { id } = req.params;
-        const { from_date, to_date, user_id, leave_day_type, leave_type, status, leave_reason, remark, checker_remark, vertical, days_count, reason } = req.body;
+        const { from_date, to_date, leave_day_type, leave_type, status, leave_reason, remark, vertical, days_count } = req.body;
+        // Only leaves the caller may edit (own; manager: team; Super Admin: all). The employee of a
+        // leave never changes; checker remark only by the Super Admin; "reason" is kept as it was.
+        const existing = await Leave.findOne({ where: { id, is_deleted: 0 }, attributes: ['id', 'user_id', 'checker_remark'] });
+        if (!existing || !leaveAllowed(await leaveWriteIds(req), existing.user_id)) {
+            return res.status(404).json({ success: false, error: 'Leave not found' });
+        }
+        const checker_remark = isLeaveAdmin(req) ? req.body.checker_remark : existing.checker_remark;
 
+        if (!LEAVE_DAY_TYPES.includes(leave_day_type)) {
+            return res.status(400).json({ success: false, error: 'Invalid day type. Valid values are: ' + LEAVE_DAY_TYPES.join(', ') });
+        }
         let effectiveToDate = to_date;
         if (leave_day_type !== 'Full day' && leave_day_type !== 'WFH' && from_date) {
             effectiveToDate = from_date;
@@ -1149,23 +1215,16 @@ const updateLeave = async (req, res) => {
         const year = calcDate ? calcDate.getFullYear() : undefined;
         const day = calcDate ? calcDate.toLocaleString('default', { weekday: 'long' }) : undefined;
 
+        // Saturdays / Sundays not counted; Half day 0.5, every other day type 1 per working day
         let calculatedDays = days_count;
         if (from_date && effectiveToDate) {
-            const from = new Date(from_date);
-            const to = new Date(effectiveToDate);
-            const deltaDays = Math.ceil((to - from) / (1000 * 60 * 60 * 24)) + 1;
-            if (leave_day_type === 'Half day' || leave_day_type === 'Short Hours') {
-                calculatedDays = deltaDays * 0.5;
-            } else {
-                calculatedDays = deltaDays;
-            }
+            calculatedDays = leaveDaysCount(from_date, effectiveToDate, leave_day_type);
         }
 
         const [affectedRows] = await Leave.update(
             {
                 from_date,
                 to_date: effectiveToDate,
-                user_id,
                 leave_day_type,
                 leave_type,
                 status,
@@ -1176,8 +1235,7 @@ const updateLeave = async (req, res) => {
                 month,
                 year,
                 vertical,
-                days_count: calculatedDays,
-                reason
+                days_count: calculatedDays
             },
             { where: { id, is_deleted: 0 } }
         );
@@ -1197,6 +1255,10 @@ const updateLeave = async (req, res) => {
 const deleteLeave = async (req, res) => {
     try {
         const { id } = req.params;
+        const existing = await Leave.findOne({ where: { id, is_deleted: 0 }, attributes: ['id', 'user_id'] });
+        if (!existing || !leaveAllowed(await leaveWriteIds(req), existing.user_id)) {
+            return res.status(404).json({ success: false, error: 'Leave not found' });
+        }
         await Leave.update({ is_deleted: 1 }, { where: { id } });
         res.json({ success: true, message: 'Leave soft deleted successfully' });
     } catch (error) {
@@ -1261,10 +1323,11 @@ const getLeaveUsers = async (req, res) => {
     try {
         const { page, limit, offset } = req.pagination;
 
-        const where = {
-            department_id: 9,
-            account_status: 'active'
-        };
+        // Employees the caller may add a leave for: Super Admin every active user, manager the
+        // active members of their team (incl. themselves), everyone else only themselves
+        const where = { account_status: 'active' };
+        const writeIds = await leaveWriteIds(req);
+        if (writeIds !== null) where.id = { [Op.in]: writeIds };
 
         // Count before adding search (for recordsTotal)
         const recordsTotal = await User.count({ where });
@@ -1314,6 +1377,9 @@ const getLeaveUsers = async (req, res) => {
 const getUserDivision = async (req, res) => {
     try {
         const { userId } = req.params;
+        if (!leaveAllowed(await leaveWriteIds(req), userId)) {
+            return res.status(403).json({ success: false, error: 'Not allowed' });
+        }
 
         const [divisions] = await sequelize.query(
             `SELECT d.id, d.title as division_name
@@ -7257,15 +7323,9 @@ const uploadLeaves = async (req, res) => {
 
                 let daysCount = row['days_count'] ? parseFloat(row['days_count']) : null;
 
-                if (fromDate && toDate) {
-                    const from = new Date(fromDate);
-                    const to = new Date(toDate);
-                    const deltaDays = Math.ceil((to - from) / (1000 * 60 * 60 * 24)) + 1;
-                    if (leaveDayType === 'Half day' || leaveDayType === 'Short Hours') {
-                        daysCount = deltaDays * 0.5;
-                    } else {
-                        daysCount = deltaDays;
-                    }
+                if (fromDate && toDate && leaveDaysCount(fromDate, toDate, leaveDayType) !== null) {
+                    // Saturdays / Sundays not counted; Half day 0.5, every other day type 1 per working day
+                    daysCount = leaveDaysCount(fromDate, toDate, leaveDayType);
                 }
 
                 try {
@@ -7477,7 +7537,7 @@ const getFilterOptions = async (req, res) => {
                 issue_statuses: ISSUE_STATUSES,
                 review_statuses: ['pending', 'approved', 'change_request'],
                 review_stages: ['not_started', 'manager_review', 'pm_review', 'change_requested', 'final_approved'],
-                leave_day_types: ['Full day', 'Half day', 'Short Hours', 'WFH'],
+                leave_day_types: LEAVE_DAY_TYPES,
                 leave_types: ['Planned', 'Unplanned'],
                 leave_statuses: ['Inform', 'Not Inform']
             }
