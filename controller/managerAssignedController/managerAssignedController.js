@@ -3411,16 +3411,6 @@ const getUserWork = async (req, res, kind) => {
             { model: TaskType, attributes: ['id', 'task_type', 'description'] },
             { model: WorkRequests, attributes: ['id', 'project_name', 'brand', 'status'] }
         ];
-        const issueIncludes = () => [
-            {
-                model: IssueAssignmentTypes,
-                as: 'issueTypeLinks',
-                separate: true,
-                include: [{ model: IssueRegister, as: 'issueRegister' }]
-            },
-            { model: User, as: 'requester', attributes: ['id', 'name', 'email'] }
-        ];
-
         const formatTask = task => ({
             id: task.id,
             task_name: task.task_name,
@@ -3431,20 +3421,6 @@ const getUserWork = async (req, res, kind) => {
             taskType: task.TaskType ?? null,
             workRequest: task.WorkRequest ?? null
         });
-        const formatIssue = issue => ({
-            id: issue.id,
-            issue_id: issue.issue_id,
-            version: issue.version,
-            description: issue.description,
-            status: issue.status,
-            deadline: issue.deadline,
-            requester: issue.requester ?? null,
-            issue_types: (issue.issueTypeLinks || []).map(link => ({
-                id: link.id,
-                change_issue_type: link.issueRegister?.change_issue_type,
-                description: link.issueRegister?.description
-            }))
-        });
         const userInfo = { id: user.id, name: user.name, email: user.email };
         // pagination adds total / total_pages (count of all matching rows, search included)
         const pagination = total => ({
@@ -3454,42 +3430,61 @@ const getUserWork = async (req, res, kind) => {
         });
 
         if (kind === 'issues') {
+            // Same response as GET /issue-assignments (data = the change objects, notification_alert_count,
+            // pagination { page, limit, total, total_pages }) plus user. Filters / search / sort pick the
+            // page's ids first; the rows are then loaded and formatted exactly like that list.
+            const isManager = !!(req.user.jobRole && [2, 3].includes(Number(req.user.jobRole.id)));
             const issueLinks = await IssueUserAssignments.findAll({ where: { user_id }, attributes: ['issue_assignment_id'], raw: true });
-            const { rows: issues, count: issueTotal } = await IssueAssignments.findAndCountAll({
-                distinct: true,
-                col: 'id',
-                where: {
-                    ...buildWhere(IssueAssignments, issueStatuses, issueStatusAliases),
-                    id: { [Op.in]: issueLinks.map(link => link.issue_assignment_id) }
-                },
-                include: [
-                    {
-                        model: Tasks,
-                        as: 'task',
-                        required: true,
-                        where: { is_deleted: 0, ...projectConditions },
-                        include: taskIncludes()
-                    },
-                    ...issueIncludes()
-                ],
-                order,
-                ...pageOptions
-            });
+            const issueWhere = {
+                ...buildWhere(IssueAssignments, issueStatuses, issueStatusAliases),
+                id: { [Op.in]: issueLinks.map(link => link.issue_assignment_id) }
+            };
+            const filterIncludes = () => [{
+                model: Tasks,
+                as: 'task',
+                required: true,
+                attributes: [],
+                where: { is_deleted: 0, ...projectConditions },
+                include: taskIncludes().map(include => ({ ...include, attributes: [] }))
+            }];
+            const [{ rows: pageRows, count: issueTotal }, alertCount] = await Promise.all([
+                IssueAssignments.findAndCountAll({
+                    distinct: true,
+                    col: 'id',
+                    attributes: ['id'],
+                    where: issueWhere,
+                    include: filterIncludes(),
+                    order,
+                    ...pageOptions
+                }),
+                IssueAssignments.count({
+                    distinct: true,
+                    col: 'id',
+                    where: { [Op.and]: [issueWhere, managerAlertWhere(isManager)] },
+                    include: filterIncludes()
+                })
+            ]);
+            const pageIds = pageRows.map(row => row.id);
+            const fullRows = pageIds.length
+                ? await IssueAssignments.findAll({ where: { id: { [Op.in]: pageIds } }, include: issueAssignmentListIncludes(false) })
+                : [];
+            const byId = new Map(fullRows.map(row => [row.id, row]));
+            const divisionLeads = await loadDivisionLeads(fullRows);
+            const data = maskManagerAlerts(
+                pageIds.map(id => byId.get(id)).filter(Boolean).map(issue => formatIssueAssignment(issue, { divisionLeads })),
+                isManager
+            );
             return res.json({
                 success: true,
-                data: {
-                    user: userInfo,
-                    issues: issues.map(issue => ({
-                        ...formatIssue(issue),
-                        task_id: issue.task_id,
-                        start_date: issue.start_date,
-                        end_date: issue.end_date,
-                        review: issue.review,
-                        review_stage: issue.review_stage,
-                        task: formatTask(issue.task)
-                    }))
+                user: userInfo,
+                data,
+                notification_alert_count: alertCount,
+                pagination: {
+                    page: req.pagination.page,
+                    limit,
+                    total: issueTotal,
+                    total_pages: limit === -1 ? 1 : Math.ceil(issueTotal / limit)
                 },
-                pagination: pagination(issueTotal),
                 message: 'User issues retrieved successfully'
             });
         }
@@ -5300,6 +5295,304 @@ const cancelIssueRequest = async (req, res) => {
     }
 };
 
+// One issue (change) as listed by GET /issue-assignments; GET /user/:user_id/issues returns the
+// same objects. assignedSelf = the list was asked with assigned_to=self (only the caller's rows).
+const issueAssignmentListIncludes = (assignedSelf = false) => [
+        {
+            model: Tasks,
+            as: 'task',
+            attributes: ['id', 'task_name', 'work_request_id', 'deadline', 'status', 'task_type_id'],
+            include: [
+                {
+                    model: WorkRequests,
+                    attributes: ['id', 'project_name', 'brand', 'priority', 'status'],
+                    include: [
+                        {
+                            model: User,
+                            as: 'users',
+                            attributes: ['id', 'name', 'email']
+                        },
+                        {
+                            model: RequestType,
+                            attributes: ['id', 'request_type']
+                        },
+                        {
+                            model: WorkRequestManagers,
+                            attributes: ['id', 'manager_id'],
+                            include: [
+                                {
+                                    model: User,
+                                    as: 'manager',
+                                    attributes: ['id', 'name', 'email']
+                                }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    model: TaskType,
+                    attributes: ['id', 'task_type', 'description']
+                },
+                {
+                    model: TaskAssignments,
+                    attributes: ['id', 'user_id'],
+                    include: [
+                        {
+                            model: User,
+                            attributes: ['id', 'name', 'email', 'job_role_id']
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            model: IssueAssignmentTypes,
+            as: 'issueTypeLinks',
+            include: [
+                {
+                    model: IssueRegister,
+                    as: 'issueRegister',
+                    attributes: ['id', 'change_issue_type', 'description']
+                }
+            ]
+        },
+        {
+            model: User,
+            as: 'requester',
+            attributes: ['id', 'name', 'email']
+        },
+        {
+            model: IssueUserAssignments,
+            as: 'userAssignments',
+            required: assignedSelf,
+            include: [
+                {
+                    model: User,
+                    as: 'user',
+                    attributes: ['id', 'name', 'email'],
+                    include: [
+                        {
+                            model: Division,
+                            as: 'Divisions',
+                            attributes: ['id', 'title'],
+                            through: { attributes: [] }
+                        }
+                    ]
+                },
+                {
+                    model: IssueDocuments,
+                    as: 'documents',
+                    attributes: ['id', 'document_name', 'document_path', 'document_type', 'document_size', 'uploaded_at', 'status', 'version', 'review', 'uploaded_by']
+                }
+            ]
+        }
+    ];
+
+// Active Creative Leads (role 3) of the divisions that handle each request type: { request_type_id: [lead] }.
+// A lead has the manager's rights on every request of their division, also on requests raised before
+// they became a lead (not yet in work_request_managers), so the change's managers list shows them too.
+const loadDivisionLeads = async issues => {
+    const requestTypeIds = [...new Set(issues
+        .map(issue => issue.task?.WorkRequest?.RequestType?.id)
+        .filter(Boolean))];
+    if (!requestTypeIds.length) return {};
+    const rows = await sequelize.query(
+        `SELECT DISTINCT rdr.request_id, u.id, u.name, u.email
+         FROM request_division_reference rdr
+         JOIN user_divisions ud ON ud.division_id = rdr.division_id
+         JOIN users u ON u.id = ud.user_id
+         WHERE rdr.request_id IN (:requestTypeIds) AND u.job_role_id = 3 AND u.account_status = 'active'
+         ORDER BY u.name, u.id`,
+        { replacements: { requestTypeIds }, type: sequelize.QueryTypes.SELECT }
+    );
+    const byType = {};
+    for (const row of rows) (byType[row.request_id] ||= []).push({ id: row.id, name: row.name, email: row.email });
+    return byType;
+};
+
+const formatIssueAssignment = (issue, { assignedSelf = false, managerId = null, divisionLeads = {} } = {}) => {
+        const wrManagers = issue.task && issue.task.WorkRequest && issue.task.WorkRequest.WorkRequestManagers
+            ? issue.task.WorkRequest.WorkRequestManagers.map(wm => ({
+                id: wm.manager_id,
+                name: wm.manager ? wm.manager.name : null,
+                email: wm.manager ? wm.manager.email : null,
+                source: 'work_request'
+            }))
+            : [];
+
+        const taskManagers = issue.task && issue.task.TaskAssignments
+            ? issue.task.TaskAssignments
+                .filter(ta => ta.User && [1, 2, 3].includes(ta.User.job_role_id))
+                .map(ta => ({
+                    id: ta.user_id,
+                    name: ta.User.name,
+                    email: ta.User.email,
+                    source: 'task'
+                }))
+            : [];
+
+        // Creative Leads of the request type's divisions (same rights as the managers)
+        const requestTypeId = issue.task?.WorkRequest?.RequestType?.id;
+        const leadManagers = (divisionLeads[requestTypeId] || []).map(lead => ({ ...lead, source: 'division_lead' }));
+
+        // Merge, deduplicate by id (request managers first, then task managers, then leads)
+        const allManagerIds = new Set(wrManagers.map(m => m.id));
+        const mergedManagers = [
+            ...wrManagers,
+            ...taskManagers.filter(m => !allManagerIds.has(m.id))
+        ];
+        mergedManagers.forEach(m => allManagerIds.add(m.id));
+        mergedManagers.push(...leadManagers.filter(m => !allManagerIds.has(m.id)));
+
+        return {
+            id: issue.id,
+            issue_id: issue.issue_id,
+            version: issue.version,
+            description: issue.description,
+            notification_alert: issue.notification_alert,
+            deadline: issue.deadline,
+            start_date: issue.start_date,
+            end_date: issue.end_date,
+            assignment_type: issue.assignment_type,
+            intimate_team: issue.intimate_team,
+            intimate_client: issue.intimate_client,
+            task_count: issue.task_count,
+            link: issue.link,
+            status: issue.status,
+            review: issue.review,
+            review_stage: issue.review_stage,
+            created_at: issue.created_at,
+            updated_at: issue.updated_at,
+            no_of_options_provided: issue.no_of_options_provided,
+            no_of_words_written: issue.no_of_words_written,
+            options_submitted: issue.options_submitted,
+            concept_work: issue.concept_work,
+            resize_work: issue.resize_work,
+            no_of_concepts: issue.no_of_concepts,
+            duration_minutes: issue.duration_minutes,
+            duration_seconds: issue.duration_seconds,
+            product_shoot: issue.product_shoot,
+            no_of_products_shot: issue.no_of_products_shot,
+            shoot_setup: issue.shoot_setup,
+            no_of_resize: issue.no_of_resize,
+            responsive_screen: issue.responsive_screen,
+            no_of_responsive_screen: issue.no_of_responsive_screen,
+            no_of_images_videos_audio: issue.no_of_images_videos_audio,
+            comments: issue.comments,
+            task_type: issue.task && issue.task.TaskType ? {
+                id: issue.task.TaskType.id,
+                task_type: issue.task.TaskType.task_type,
+                description: issue.task.TaskType.description
+            } : null,
+            task_type_name: issue.task && issue.task.TaskType ? issue.task.TaskType.task_type : null,
+            task_type_id: issue.task ? issue.task.task_type_id : null,
+            task: issue.task ? {
+                id: issue.task.id,
+                task_name: issue.task.task_name,
+                work_request_id: issue.task.work_request_id,
+                // Task deadline
+                deadline: issue.task.deadline,
+                status: issue.task.status,
+                task_type_id: issue.task.task_type_id,
+                // Task type info at task level
+                task_type: issue.task.TaskType ? {
+                    id: issue.task.TaskType.id,
+                    task_type: issue.task.TaskType.task_type,
+                    description: issue.task.TaskType.description
+                } : null,
+                task_type_name: issue.task.TaskType ? issue.task.TaskType.task_type : null,
+                // Include assigned users from the task
+                assignedUsers: issue.task.TaskAssignments ? issue.task.TaskAssignments.map(ta => ({
+                    id: ta.id,
+                    user_id: ta.user_id,
+                    user: ta.User ? {
+                        id: ta.User.id,
+                        name: ta.User.name,
+                        email: ta.User.email
+                    } : null
+                })) : [],
+                workRequest: issue.task.WorkRequest ? {
+                    id: issue.task.WorkRequest.id,
+                    project_name: issue.task.WorkRequest.project_name,
+                    brand: issue.task.WorkRequest.brand,
+                    priority: issue.task.WorkRequest.priority,
+                    status: issue.task.WorkRequest.status,
+                    user: issue.task.WorkRequest.users ? {
+                        id: issue.task.WorkRequest.users.id,
+                        name: issue.task.WorkRequest.users.name,
+                        email: issue.task.WorkRequest.users.email
+                    } : null,
+                    requestType: issue.task.WorkRequest.RequestType ? {
+                        id: issue.task.WorkRequest.RequestType.id,
+                        request_type: issue.task.WorkRequest.RequestType.request_type
+                    } : null,
+                    managers: issue.task.WorkRequest.WorkRequestManagers ? issue.task.WorkRequest.WorkRequestManagers.map(wm => ({
+                        id: wm.manager_id,
+                        name: wm.manager ? wm.manager.name : null,
+                        email: wm.manager ? wm.manager.email : null
+                    })) : []
+                } : null
+            } : null,
+            requester: issue.requester ? {
+                id: issue.requester.id,
+                name: issue.requester.name,
+                email: issue.requester.email
+            } : null,
+            issueTypes: issue.issueTypeLinks ? issue.issueTypeLinks.map(link => ({
+                id: link.id,
+                issue_register_id: link.issue_register_id,
+                issueRegister: link.issueRegister ? {
+                    id: link.issueRegister.id,
+                    change_issue_type: link.issueRegister.change_issue_type,
+                    description: link.issueRegister.description
+                } : null
+            })) : [],
+            pmt_documents: issue.userAssignments ? issue.userAssignments.flatMap(ua => ua.documents || []).filter(doc => doc.uploaded_by === 'pmt').map(doc => ({
+                id: doc.id,
+                document_name: doc.document_name,
+                document_path: doc.document_path,
+                document_type: doc.document_type,
+                document_size: doc.document_size,
+                version: doc.version,
+                status: doc.status,
+                review: doc.review,
+                uploaded_at: doc.uploaded_at,
+                uploaded_by: doc.uploaded_by
+            })) : [],
+            assignedUsers: issue.userAssignments ? issue.userAssignments
+                .filter(ua => !assignedSelf || ua.user_id === managerId)
+                .map(ua => ({
+                    id: ua.id,
+                    user_id: ua.user_id,
+                    user: ua.user ? {
+                        id: ua.user.id,
+                        name: ua.user.name,
+                        email: ua.user.email,
+                        divisions: ua.user.Divisions ? ua.user.Divisions.map(d => ({
+                            id: d.id,
+                            title: d.title
+                        })) : []
+                    } : null,
+                    documents: ua.documents
+                })) : [],
+            managers: mergedManagers
+        };
+    };
+
+// A Creative Manager / Lead sees the alert only for changes waiting for their review
+const maskManagerAlerts = (issues, isManager) => {
+    if (!isManager) return issues;
+    issues.forEach(issue => {
+        if (!(issue.notification_alert == 1 && issue.review === 'pending' && issue.review_stage === 'manager_review')) {
+            issue.notification_alert = 0;
+        }
+    });
+    return issues;
+};
+const managerAlertWhere = isManager => (isManager
+    ? { notification_alert: 1, review: 'pending', review_stage: 'manager_review' }
+    : { notification_alert: 1 });
+
 const getIssueAssignments = async (req, res) => {
     try {
 
@@ -5589,9 +5882,7 @@ const getIssueAssignments = async (req, res) => {
         // notification count are computed over all matching issues, not just this page.
         const { page, limit, offset } = req.pagination;
         const sortDirection = String(sort || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-        const notificationWhere = isManager
-            ? { notification_alert: 1, review: 'pending', review_stage: 'manager_review' }
-            : { notification_alert: 1 };
+        const notificationWhere = managerAlertWhere(isManager);
         const [total, totalNotificationAlert] = await Promise.all([
             IssueAssignments.count({ where: issueWhere }),
             IssueAssignments.count({ where: { [Op.and]: [issueWhere, notificationWhere] } })
@@ -5600,273 +5891,16 @@ const getIssueAssignments = async (req, res) => {
         const issueAssignments = await IssueAssignments.findAll({
             where: issueWhere,
             ...(limit !== -1 ? { limit, offset } : {}),
-            include: [
-                {
-                    model: Tasks,
-                    as: 'task',
-                    attributes: ['id', 'task_name', 'work_request_id', 'deadline', 'status', 'task_type_id'],
-                    include: [
-                        {
-                            model: WorkRequests,
-                            attributes: ['id', 'project_name', 'brand', 'priority', 'status'],
-                            include: [
-                                {
-                                    model: User,
-                                    as: 'users',
-                                    attributes: ['id', 'name', 'email']
-                                },
-                                {
-                                    model: RequestType,
-                                    attributes: ['id', 'request_type']
-                                },
-                                {
-                                    model: WorkRequestManagers,
-                                    attributes: ['id', 'manager_id'],
-                                    include: [
-                                        {
-                                            model: User,
-                                            as: 'manager',
-                                            attributes: ['id', 'name', 'email']
-                                        }
-                                    ]
-                                }
-                            ]
-                        },
-                        {
-                            model: TaskType,
-                            attributes: ['id', 'task_type', 'description']
-                        },
-                        {
-                            model: TaskAssignments,
-                            attributes: ['id', 'user_id'],
-                            include: [
-                                {
-                                    model: User,
-                                    attributes: ['id', 'name', 'email', 'job_role_id']
-                                }
-                            ]
-                        }
-                    ]
-                },
-                {
-                    model: IssueAssignmentTypes,
-                    as: 'issueTypeLinks',
-                    include: [
-                        {
-                            model: IssueRegister,
-                            as: 'issueRegister',
-                            attributes: ['id', 'change_issue_type', 'description']
-                        }
-                    ]
-                },
-                {
-                    model: User,
-                    as: 'requester',
-                    attributes: ['id', 'name', 'email']
-                },
-                {
-                    model: IssueUserAssignments,
-                    as: 'userAssignments',
-                    required: assigned_to === 'self',
-                    include: [
-                        {
-                            model: User,
-                            as: 'user',
-                            attributes: ['id', 'name', 'email'],
-                            include: [
-                                {
-                                    model: Division,
-                                    as: 'Divisions',
-                                    attributes: ['id', 'title'],
-                                    through: { attributes: [] }
-                                }
-                            ]
-                        },
-                        {
-                            model: IssueDocuments,
-                            as: 'documents',
-                            attributes: ['id', 'document_name', 'document_path', 'document_type', 'document_size', 'uploaded_at', 'status', 'version', 'review', 'uploaded_by']
-                        }
-                    ]
-                }
-            ],
+            include: issueAssignmentListIncludes(assigned_to === 'self'),
             // id as a tie-breaker keeps pages stable
             order: [['notification_alert', 'DESC'], ['created_at', sortDirection], ['id', sortDirection]]
         });
 
         // Format the response
-        const formattedData = issueAssignments.map(issue => {
-            const wrManagers = issue.task && issue.task.WorkRequest && issue.task.WorkRequest.WorkRequestManagers
-                ? issue.task.WorkRequest.WorkRequestManagers.map(wm => ({
-                    id: wm.manager_id,
-                    name: wm.manager ? wm.manager.name : null,
-                    email: wm.manager ? wm.manager.email : null,
-                    source: 'work_request'
-                }))
-                : [];
+        const divisionLeads = await loadDivisionLeads(issueAssignments);
+        const formattedData = issueAssignments.map(issue => formatIssueAssignment(issue, { assignedSelf: assigned_to === 'self', managerId: manager_id, divisionLeads }));
 
-            const taskManagers = issue.task && issue.task.TaskAssignments
-                ? issue.task.TaskAssignments
-                    .filter(ta => ta.User && [1, 2, 3].includes(ta.User.job_role_id))
-                    .map(ta => ({
-                        id: ta.user_id,
-                        name: ta.User.name,
-                        email: ta.User.email,
-                        source: 'task'
-                    }))
-                : [];
-
-            // Merge, deduplicate by id
-            const allManagerIds = new Set(wrManagers.map(m => m.id));
-            const mergedManagers = [
-                ...wrManagers,
-                ...taskManagers.filter(m => !allManagerIds.has(m.id))
-            ];
-
-            return {
-                id: issue.id,
-                issue_id: issue.issue_id,
-                version: issue.version,
-                description: issue.description,
-                notification_alert: issue.notification_alert,
-                deadline: issue.deadline,
-                start_date: issue.start_date,
-                end_date: issue.end_date,
-                assignment_type: issue.assignment_type,
-                intimate_team: issue.intimate_team,
-                intimate_client: issue.intimate_client,
-                task_count: issue.task_count,
-                link: issue.link,
-                status: issue.status,
-                review: issue.review,
-                review_stage: issue.review_stage,
-                created_at: issue.created_at,
-                updated_at: issue.updated_at,
-                no_of_options_provided: issue.no_of_options_provided,
-                no_of_words_written: issue.no_of_words_written,
-                options_submitted: issue.options_submitted,
-                concept_work: issue.concept_work,
-                resize_work: issue.resize_work,
-                no_of_concepts: issue.no_of_concepts,
-                duration_minutes: issue.duration_minutes,
-                duration_seconds: issue.duration_seconds,
-                product_shoot: issue.product_shoot,
-                no_of_products_shot: issue.no_of_products_shot,
-                shoot_setup: issue.shoot_setup,
-                no_of_resize: issue.no_of_resize,
-                responsive_screen: issue.responsive_screen,
-                no_of_responsive_screen: issue.no_of_responsive_screen,
-                no_of_images_videos_audio: issue.no_of_images_videos_audio,
-                comments: issue.comments,
-                task_type: issue.task && issue.task.TaskType ? {
-                    id: issue.task.TaskType.id,
-                    task_type: issue.task.TaskType.task_type,
-                    description: issue.task.TaskType.description
-                } : null,
-                task_type_name: issue.task && issue.task.TaskType ? issue.task.TaskType.task_type : null,
-                task_type_id: issue.task ? issue.task.task_type_id : null,
-                task: issue.task ? {
-                    id: issue.task.id,
-                    task_name: issue.task.task_name,
-                    work_request_id: issue.task.work_request_id,
-                    // Task deadline
-                    deadline: issue.task.deadline,
-                    status: issue.task.status,
-                    task_type_id: issue.task.task_type_id,
-                    // Task type info at task level
-                    task_type: issue.task.TaskType ? {
-                        id: issue.task.TaskType.id,
-                        task_type: issue.task.TaskType.task_type,
-                        description: issue.task.TaskType.description
-                    } : null,
-                    task_type_name: issue.task.TaskType ? issue.task.TaskType.task_type : null,
-                    // Include assigned users from the task
-                    assignedUsers: issue.task.TaskAssignments ? issue.task.TaskAssignments.map(ta => ({
-                        id: ta.id,
-                        user_id: ta.user_id,
-                        user: ta.User ? {
-                            id: ta.User.id,
-                            name: ta.User.name,
-                            email: ta.User.email
-                        } : null
-                    })) : [],
-                    workRequest: issue.task.WorkRequest ? {
-                        id: issue.task.WorkRequest.id,
-                        project_name: issue.task.WorkRequest.project_name,
-                        brand: issue.task.WorkRequest.brand,
-                        priority: issue.task.WorkRequest.priority,
-                        status: issue.task.WorkRequest.status,
-                        user: issue.task.WorkRequest.users ? {
-                            id: issue.task.WorkRequest.users.id,
-                            name: issue.task.WorkRequest.users.name,
-                            email: issue.task.WorkRequest.users.email
-                        } : null,
-                        requestType: issue.task.WorkRequest.RequestType ? {
-                            id: issue.task.WorkRequest.RequestType.id,
-                            request_type: issue.task.WorkRequest.RequestType.request_type
-                        } : null,
-                        managers: issue.task.WorkRequest.WorkRequestManagers ? issue.task.WorkRequest.WorkRequestManagers.map(wm => ({
-                            id: wm.manager_id,
-                            name: wm.manager ? wm.manager.name : null,
-                            email: wm.manager ? wm.manager.email : null
-                        })) : []
-                    } : null
-                } : null,
-                requester: issue.requester ? {
-                    id: issue.requester.id,
-                    name: issue.requester.name,
-                    email: issue.requester.email
-                } : null,
-                issueTypes: issue.issueTypeLinks ? issue.issueTypeLinks.map(link => ({
-                    id: link.id,
-                    issue_register_id: link.issue_register_id,
-                    issueRegister: link.issueRegister ? {
-                        id: link.issueRegister.id,
-                        change_issue_type: link.issueRegister.change_issue_type,
-                        description: link.issueRegister.description
-                    } : null
-                })) : [],
-                pmt_documents: issue.userAssignments ? issue.userAssignments.flatMap(ua => ua.documents || []).filter(doc => doc.uploaded_by === 'pmt').map(doc => ({
-                    id: doc.id,
-                    document_name: doc.document_name,
-                    document_path: doc.document_path,
-                    document_type: doc.document_type,
-                    document_size: doc.document_size,
-                    version: doc.version,
-                    status: doc.status,
-                    review: doc.review,
-                    uploaded_at: doc.uploaded_at,
-                    uploaded_by: doc.uploaded_by
-                })) : [],
-                assignedUsers: issue.userAssignments ? issue.userAssignments
-                    .filter(ua => assigned_to !== 'self' || ua.user_id === manager_id)
-                    .map(ua => ({
-                        id: ua.id,
-                        user_id: ua.user_id,
-                        user: ua.user ? {
-                            id: ua.user.id,
-                            name: ua.user.name,
-                            email: ua.user.email,
-                            divisions: ua.user.Divisions ? ua.user.Divisions.map(d => ({
-                                id: d.id,
-                                title: d.title
-                            })) : []
-                        } : null,
-                        documents: ua.documents
-                    })) : [],
-                managers: mergedManagers
-            };
-        });
-
-        if (isManager) {
-            formattedData.forEach(issue => {
-                if (issue.notification_alert == 1 && issue.review === 'pending' && issue.review_stage === 'manager_review') {
-                    // Keep as 1
-                } else {
-                    issue.notification_alert = 0;
-                }
-            });
-        }
+        maskManagerAlerts(formattedData, isManager);
 
         res.json({
             success: true,

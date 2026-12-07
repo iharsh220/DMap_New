@@ -16,6 +16,17 @@
 
 const VERSIONS = [
     {
+        version: '1.16.3',
+        date: '2026-12-04',
+        title: 'A team member\'s changes show full details',
+        changes: [
+            { type: 'improved', area: 'Changes', text: 'The list of a team member\'s changes now shows the same details as the main changes list: project, client, managers, the task and its artists, change types, the client\'s files, assigned artists with their files, and the work counts.' },
+            { type: 'api', area: 'API', text: 'GET /manager/assigned-work-requests/user/:user_id/issues now returns the same response as GET /manager/assigned-work-requests/issue-assignments: `data` is the array of change objects (same fields), plus `notification_alert_count`, `pagination` { page, limit, total, total_pages } and `user` { id, name, email }. Before: `data: { user, issues }` with fewer fields per change. Filters, search, sort_by / order and paging are unchanged (same rows in the same order).' },
+            { type: 'improved', area: 'Changes', text: 'The managers shown on a change now also include the Creative Leads of the project\'s division.' },
+            { type: 'api', area: 'API', text: 'GET /issue-assignments and /user/:user_id/issues: `managers` also lists the active Creative Leads (role 3) of the divisions that handle the request type, with `source: "division_lead"`, after the request managers and task managers (no duplicates). All other fields unchanged.' }
+        ]
+    },
+    {
         version: '1.16.2',
         date: '2026-12-04',
         title: 'Search and sorting on a team member\'s tasks and changes',
