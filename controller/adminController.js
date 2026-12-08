@@ -1141,16 +1141,6 @@ const createLeave = async (req, res) => {
             effectiveToDate = from_date;
         }
 
-        // WFH max 2 days validation
-        if (leave_day_type === 'WFH' && from_date && to_date) {
-            const from = new Date(from_date);
-            const to = new Date(to_date);
-            const wfhDays = Math.ceil((to - from) / (1000 * 60 * 60 * 24)) + 1;
-            if (wfhDays > 2) {
-                return res.status(400).json({ success: false, error: 'WFH is allowed for a maximum of 2 days' });
-            }
-        }
-
         const calcDate = new Date(from_date);
         const month = calcDate.toLocaleString('default', { month: 'long' });
         const year = calcDate.getFullYear();
@@ -1212,16 +1202,6 @@ const updateLeave = async (req, res) => {
         let effectiveToDate = to_date;
         if (leave_day_type !== 'Full day' && leave_day_type !== 'WFH' && from_date) {
             effectiveToDate = from_date;
-        }
-
-        // WFH max 2 days validation
-        if (leave_day_type === 'WFH' && from_date && to_date) {
-            const from = new Date(from_date);
-            const to = new Date(to_date);
-            const wfhDays = Math.ceil((to - from) / (1000 * 60 * 60 * 24)) + 1;
-            if (wfhDays > 2) {
-                return res.status(400).json({ success: false, error: 'WFH is allowed for a maximum of 2 days' });
-            }
         }
 
         const calcDate = new Date(from_date);

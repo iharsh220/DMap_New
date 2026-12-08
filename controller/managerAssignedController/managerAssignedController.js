@@ -2513,6 +2513,10 @@ const getMyTeam = async (req, res) => {
         }
 
         const teamData = [];
+        const openManagerReview = {
+            review: { [Op.in]: ['pending', 'change_request'] },
+            review_stage: 'manager_review'
+        };
 
         // For each division, get creative users and their task counts
         for (const managerDivision of managerDivisions) {
@@ -2548,26 +2552,40 @@ const getMyTeam = async (req, res) => {
             for (const userDivision of creativeUsers) {
                 const user = userDivision.User;
 
-                // Count active tasks (accepted or in_progress) assigned to this user where intimate_team = 1
+                // Count active tasks and tasks awaiting manager review.
                 const taskCount = await TaskAssignments.count({
                     where: { user_id: user.id },
                     include: [
                         {
                             model: Tasks,
-                            where: { status: { [Op.in]: ['pending', 'accepted', 'in_progress'] }, intimate_team: 1, is_deleted: 0 },
+                            where: {
+                                intimate_team: 1,
+                                is_deleted: 0,
+                                [Op.or]: [
+                                    { status: { [Op.in]: ['pending', 'accepted', 'in_progress'] } },
+                                    openManagerReview
+                                ]
+                            },
                             attributes: []
                         }
                     ]
                 });
 
-                // Count active issues (m_accepted, u_accepted, in_progress) assigned to this user where intimate_team = 1
+                // Count active issues and issues awaiting manager review.
                 const issueCount = await IssueUserAssignments.count({
                     where: { user_id: user.id },
                     include: [
                         {
                             model: IssueAssignments,
                             as: 'issueAssignment',
-                            where: { status: { [Op.in]: ['m_accepted', 'u_accepted', 'in_progress'] }, intimate_team: 1, is_deleted: 0 },
+                            where: {
+                                intimate_team: 1,
+                                is_deleted: 0,
+                                [Op.or]: [
+                                    { status: { [Op.in]: ['m_accepted', 'u_accepted', 'in_progress'] } },
+                                    openManagerReview
+                                ]
+                            },
                             attributes: []
                         }
                     ]
@@ -3246,13 +3264,15 @@ const getUserWork = async (req, res, kind) => {
         const statuses = parseValues(status).filter(Boolean);
         const reviews = parseValues(review ?? reviewFilter);
         const reviewStages = parseValues(review_stages ?? reviewStagesFilter);
+        const allTasks = kind === 'tasks' && (statuses.length === 0 || statuses.includes('all'))
+            && !reviews.length && !reviewStages.length;
         const taskStatuses = ['pending', 'accepted', 'assigned', 'in_progress', 'completed', 'rejected', 'deferred', 'cancelled'];
         const issueStatuses = ['m_pending', 'u_pending', 'm_accepted', 'u_accepted', 'in_progress', 'completed', 'rejected', 'on_hold', 'cancelled'];
         const issueStatusAliases = { pending: 'u_pending', accepted: 'u_accepted' };
         const toFilter = values => values.length === 1 ? values[0] : { [Op.in]: values };
 
         for (const [label, values, valid] of [
-            ['status', statuses, [...new Set([...taskStatuses, ...issueStatuses, 'overdue'])]],
+            ['status', statuses, [...new Set([...taskStatuses, ...issueStatuses, 'overdue', ...(kind === 'tasks' ? ['all'] : [])])]],
             ['review', reviews, ['pending', 'approved', 'change_request']],
             ['review_stage', reviewStages, ['not_started', 'manager_review', 'pm_review', 'change_requested', 'final_approved']]
         ]) {
@@ -3335,7 +3355,16 @@ const getUserWork = async (req, res, kind) => {
         }
 
         const overdue = statuses.includes('overdue');
-        const overdueBefore = new Date();
+        const overdueWhere = {
+            deadline: { [Op.lt]: new Date() },
+            status: { [Op.notIn]: ['completed', 'cancelled'] },
+            review: { [Op.ne]: 'approved' },
+            review_stage: { [Op.ne]: 'final_approved' },
+            [Op.or]: [
+                { review: { [Op.ne]: 'change_request' } },
+                { review_stage: { [Op.ne]: 'pm_review' } }
+            ]
+        };
         const buildWhere = (model, validStatuses, statusAliases = {}) => {
             const where = { is_deleted: 0, ...pickModelFilters(model, otherFilters) };
             if (!reviews.length && !reviewStages.length) {
@@ -3344,18 +3373,17 @@ const getUserWork = async (req, res, kind) => {
 
             const matchingStatuses = statuses.map(value => statusAliases[value] ?? value)
                 .filter(value => validStatuses.includes(value));
-            if (overdue) {
-                where.deadline = { [Op.lt]: overdueBefore };
-                where.status = { [Op.notIn]: ['completed', 'cancelled'] };
-                where.review = { [Op.ne]: 'approved' };
-                where.review_stage = { [Op.ne]: 'final_approved' };
-                where[Op.and] = [{
-                    [Op.or]: [
-                        { review: { [Op.ne]: 'change_request' } },
-                        { review_stage: { [Op.ne]: 'pm_review' } }
-                    ]
-                }];
-            } else if (statuses.length) {
+            if (allTasks) {
+                where[Op.or] = [
+                    { status: { [Op.in]: ['pending', 'accepted', 'assigned', 'in_progress'] } },
+                    overdueWhere,
+                    { review: { [Op.in]: ['pending', 'change_request'] }, review_stage: 'manager_review' }
+                ];
+            } else if (overdue) {
+                const { [Op.or]: overdueReview, ...overdueFields } = overdueWhere;
+                Object.assign(where, overdueFields);
+                where[Op.and] = [{ [Op.or]: overdueReview }];
+            } else if (statuses.length && !statuses.includes('all')) {
                 where.status = toFilter(matchingStatuses);
                 if (model === Tasks && statuses.length === 1 && statuses[0] === 'pending') {
                     where.intimate_team = 1;
@@ -3417,6 +3445,8 @@ const getUserWork = async (req, res, kind) => {
             description: task.description,
             deadline: task.deadline,
             status: task.status,
+            review: task.review,
+            review_stage: task.review_stage,
             requestType: task.RequestType ?? null,
             taskType: task.TaskType ?? null,
             workRequest: task.WorkRequest ?? null

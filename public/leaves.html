@@ -192,11 +192,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 f.leave_type.value = (new Date(from) - new Date()) / 36e5 >= 24 ? 'Planned' : 'Unplanned';
                 f.status.value = from >= today() ? 'Inform' : 'Not Inform';
             }
-            if (dayType === 'WFH') {
-                const max = new Date(from); max.setDate(max.getDate() + 1);
-                f.to_date.disabled = false; f.to_date.min = from; f.to_date.max = from ? D.isoDay(max) : '';
-                if (!f.to_date.value || f.to_date.value < from || f.to_date.value > f.to_date.max) f.to_date.value = from;
-            } else if (dayType === 'Full day') {
+            if (dayType === 'Full day' || dayType === 'WFH') {
                 f.to_date.disabled = false; f.to_date.min = from; f.to_date.removeAttribute('max');
                 if (f.to_date.value < from) f.to_date.value = from;
             } else {
@@ -232,7 +228,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 };
                 if (!data.from_date || !data.to_date || !data.user_id) { D.toast('Please choose the employee and the dates', 'warning'); return; }
                 if (data.leave_day_type !== 'Full day' && data.leave_day_type !== 'WFH' && data.from_date !== data.to_date) { D.toast(`${data.leave_day_type} leave must be a single day`, 'warning'); return; }
-                if (data.leave_day_type === 'WFH' && Math.round((new Date(data.to_date) - new Date(data.from_date)) / 864e5) + 1 > 2) { D.toast('WFH is allowed for at most 2 days', 'warning'); return; }
                 D.setBusy(btn, true, 'Saving…');
                 try {
                     const res = await D.api(isEdit ? 'leaves/' + encodeURIComponent(leave.id) : 'leaves', { method: isEdit ? 'PUT' : 'POST', body: data });
