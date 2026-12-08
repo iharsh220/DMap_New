@@ -16,6 +16,17 @@
 
 const VERSIONS = [
     {
+        version: '1.16.4',
+        date: '2026-12-08',
+        title: 'Daily Report: one date, compact entry form, duplicate',
+        changes: [
+            { type: 'improved', area: 'Daily Report', text: 'An entry now has one Date (today by default) instead of a start and an end date. Older entries that span several days still show their range; picking a new date makes them one day.' },
+            { type: 'improved', area: 'Daily Report', text: 'Adding or editing an entry opens a compact form with every field on screen (two rows on a computer), so there is no sideways scrolling. The Created At and Updated At columns are no longer shown.' },
+            { type: 'new', area: 'Daily Report', text: 'Duplicate: the new copy button on a row opens the same entry right below it with today\'s date, ready to change and save as a new entry (the original stays as it is).' },
+            { type: 'api', area: 'API', text: 'No API or database change: the page sends the chosen date as both start_date and end_date to /datatable/admin/work-report/data (an edited multi-day entry keeps its start_date while its date is not changed). Filters on end_date, the export and the pivot report are unchanged.' }
+        ]
+    },
+    {
         version: '1.16.3',
         date: '2026-12-04',
         title: 'A team member\'s changes show full details',
