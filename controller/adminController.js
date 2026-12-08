@@ -1614,7 +1614,7 @@ const getAdminData = async (req, res) => {
                         (
                             SELECT COALESCE(
                                 NULLIF(TRIM(wrh_accept.actor_name), ''),
-                                u_accept.name
+                                NULLIF(TRIM(u_accept.name), '')
                             )
                             FROM work_request_history wrh_accept
                             LEFT JOIN users u_accept
@@ -1626,6 +1626,17 @@ const getAdminData = async (req, res) => {
                             LIMIT 1
                         ),
                         ''
+                    ),
+                    (
+                        SELECT GROUP_CONCAT(
+                            DISTINCT NULLIF(TRIM(u_assigned.name), '')
+                            ORDER BY NULLIF(TRIM(u_assigned.name), '')
+                            SEPARATOR ', '
+                        )
+                        FROM work_request_managers wrm_assigned
+                        INNER JOIN users u_assigned
+                            ON u_assigned.id = wrm_assigned.manager_id
+                        WHERE wrm_assigned.work_request_id = wr.id
                     ),
                     'N/A'
                 ) AS request_accepted_by,

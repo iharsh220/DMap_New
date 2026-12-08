@@ -1303,7 +1303,7 @@ const acceptTask = async (req, res) => {
 
         // No start_date sent: the task starts today (also when the deadline is already past; before,
         // such a task kept start_date NULL and could be completed without a start date)
-        // (the daily scheduler then moves the task and its work request to in_progress)
+        // The daily scheduler moves the task to in_progress.
         if (!startDate) {
             updateData.start_date = today;
         } else if (startDate) {
@@ -1338,10 +1338,8 @@ const acceptTask = async (req, res) => {
             actorOverride: { ...req.user, actor_type: 'user' }
         });
 
-        // The task has started: its project is in progress now, not only after the 00:01 job
-        if (updateData.status === 'in_progress') {
-            await startWorkRequestIfNeeded(task.work_request_id, { req, relatedTaskId: taskId });
-        }
+        // Start the project on acceptance, even when the task starts later.
+        await startWorkRequestIfNeeded(task.work_request_id, { req, relatedTaskId: taskId });
 
         res.json({
             success: true,
