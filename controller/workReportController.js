@@ -246,7 +246,7 @@ async function filters(req) {
 function reportOrder(query) {
     const column = query.order_column;
     if (typeof column !== 'string' || !Object.prototype.hasOwnProperty.call(WorkReport.rawAttributes, column) || column === 'id') {
-        return [['id', column === 'id' && query.order_dir === 'desc' ? 'DESC' : 'ASC']];
+        return [['id', column === 'id' && query.order_dir === 'asc' ? 'ASC' : 'DESC']];
     }
     return [[column, query.order_dir === 'asc' ? 'ASC' : 'DESC'], ['id', 'ASC']];
 }

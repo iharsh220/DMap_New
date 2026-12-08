@@ -144,7 +144,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             exportable: true, exportEndpoint: endpoint + 'export', exportName: team ? 'team-work-report' : 'work-report',
             // Super Admin: the Daily work-report pivot workbook (Pivot, Format, Overall data)
             exportMenu: admin ? [{ icon: 'grid-3x3-gap', label: 'Pivot report (Excel) – by date', onClick: openPivotReport }] : [],
-            pageSizes: [25, 50, 100, 200], defaultSort: { key: 'id', dir: 'asc' },
+            pageSizes: [25, 50, 100, 200], defaultSort: { key: 'id', dir: 'desc' },
             searchPlaceholder: 'Search reports…',
             quick: admin ? ['status', 'vertical', 'employee_name', 'task_type', 'end_date']
                 : team ? ['status', 'employee_name', 'end_date'] : ['status', 'end_date'],
