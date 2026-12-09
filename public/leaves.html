@@ -170,7 +170,7 @@ document.addEventListener('DOMContentLoaded', function () {
             { name: 'vertical', label: 'Vertical', type: 'readonly', value: isEdit ? leave.vertical || '' : '', help: 'Taken from the employee’s division' },
             { name: 'from_date', label: 'From', type: 'date', required: true, value: from0 },
             { name: 'to_date', label: 'To', type: 'date', required: true, value: to0 },
-            { name: 'leave_type', label: 'Leave type', type: 'select', value: isEdit ? leave.leave_type : 'Planned', options: ['Planned', 'Unplanned'], disabled: true, help: 'Planned when booked 24 h ahead' },
+            { name: 'leave_type', label: 'Leave type', type: 'select', value: isEdit ? leave.leave_type : 'Planned', options: ['Planned', 'Unplanned'], disabled: true, help: 'Planned when booked before the start date' },
             { name: 'status', label: 'Informed', type: 'select', value: isEdit ? leave.status : 'Inform', options: [{ value: 'Inform', label: 'Informed' }, { value: 'Not Inform', label: 'Not informed' }], disabled: true, help: 'Not informed when entered after the day' },
             { name: 'leave_reason', label: 'Leave reason', type: 'select', required: true, value: isEdit ? leave.leave_reason : '', options: REASONS[dayType0] || [] },
             { name: 'days_count', label: 'Days', type: 'number', readonly: true, value: isEdit ? leave.days_count : 1, step: 0.5 },
@@ -188,9 +188,9 @@ document.addEventListener('DOMContentLoaded', function () {
             const dayType = f.leave_day_type.value;
             const from = f.from_date.value;
             if (from) {
-                // Planned when the leave starts at least 24 hours from now; "Not informed" when entered after the day
-                f.leave_type.value = (new Date(from) - new Date()) / 36e5 >= 24 ? 'Planned' : 'Unplanned';
-                f.status.value = from >= today() ? 'Inform' : 'Not Inform';
+                const currentDay = today();
+                f.leave_type.value = from > currentDay ? 'Planned' : 'Unplanned';
+                f.status.value = from >= currentDay ? 'Inform' : 'Not Inform';
             }
             if (dayType === 'Full day' || dayType === 'WFH') {
                 f.to_date.disabled = false; f.to_date.min = from; f.to_date.removeAttribute('max');
