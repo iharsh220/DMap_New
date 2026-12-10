@@ -2870,7 +2870,7 @@ const deleteWorkRequest = async (req, res) => {
     }
 };
 
-// Cancel a project (owner's rules in services/projectCancellationService.js): request's managers and
+// Cancel a project (owner's rules in services/projectCancellationService.js): requester, request's managers and
 // Super Admin, reason required, cancellation date = today; started work gets the cancellation date
 // as end date, every non-completed task and issue is cancelled; audit + emails.
 // Response keeps { success, message } and adds `data` (summary and every affected item).
@@ -6077,12 +6077,24 @@ const assignIssueToUser = async (req, res) => {
             ? deadline
             : (isSameUser ? issueAssignment.deadline : null);
 
+        const selfAssignedLead = Number(assignedUser.job_role_id) === 3 && user_id === Number(manager_id);
+        const acceptSelfAssignment = selfAssignedLead && (!isSameUser
+            || ['m_accepted', 'u_pending'].includes(issueAssignment.status));
+        const acceptance = acceptSelfAssignment ? {
+            status: 'u_accepted',
+            intimate_team: 1,
+            start_date: todayDateOnly(),
+            end_date: null,
+            notification_alert: 0
+        } : {};
+
         // If the same user is already assigned (e.g. manager only updated the deadline after
         // the artist accepted), keep their current status/progress and only update the fields;
-        // never send it back to 'u_pending' as a fresh request.
+        // A pending self-assignment can also be accepted here when retried.
         if (isSameUser) {
+            const status = acceptance.status ?? issueAssignment.status;
             await IssueAssignments.update(
-                { deadline: nextDeadline },
+                { deadline: nextDeadline, ...acceptance },
                 { where: { id: issue_assignment_id } }
             );
 
@@ -6091,12 +6103,12 @@ const assignIssueToUser = async (req, res) => {
                 issueAssignmentId: issue_assignment_id,
                 taskId: issueAssignment.task?.id,
                 workRequestId: issueAssignment.task?.work_request_id,
-                action: 'updated',
+                action: acceptSelfAssignment ? 'accepted' : 'updated',
                 previousData: { deadline: issueAssignment.deadline },
-                nextData: { deadline: nextDeadline },
+                nextData: { deadline: nextDeadline, ...acceptance },
                 previousStatus: issueAssignment.status,
-                newStatus: issueAssignment.status,
-                comments: 'Issue deadline/details updated by manager',
+                newStatus: status,
+                comments: acceptSelfAssignment ? 'Self-assigned issue accepted by Creative Lead' : 'Issue deadline/details updated by manager',
                 relatedUserId: manager_id,
                 assignedToUserId: user_id,
                 assignedToUserName: assignedUser.name
@@ -6109,7 +6121,7 @@ const assignIssueToUser = async (req, res) => {
                     issue_assignment_id: issueUserAssignment.issue_assignment_id,
                     user_id: issueUserAssignment.user_id,
                     deadline: nextDeadline,
-                    status: issueAssignment.status,
+                    status,
                     user: {
                         id: assignedUser.id,
                         name: assignedUser.name,
@@ -6121,15 +6133,15 @@ const assignIssueToUser = async (req, res) => {
             });
         }
 
-        // New assignment or reassigned to a different user: move to 'u_pending' so the new
-        // artist accepts it fresh (clear any previous artist's start/end dates on handoff).
+        // A different artist receives a pending assignment and sets their own start date.
         const newAssignUpdate = {
             status: 'u_pending',
             intimate_team: 1,
             deadline: nextDeadline,
-            notification_alert: 1
+            notification_alert: 1,
+            ...acceptance
         };
-        if (existingAssignmentForIssue && ['u_accepted', 'in_progress'].includes(issueAssignment.status)) {
+        if (!acceptSelfAssignment && existingAssignmentForIssue && ['u_accepted', 'in_progress'].includes(issueAssignment.status)) {
             newAssignUpdate.start_date = null;
             newAssignUpdate.end_date = null;
         }
@@ -6146,8 +6158,8 @@ const assignIssueToUser = async (req, res) => {
             workRequestId: issueAssignment.task?.work_request_id,
             action: 'assigned',
             previousStatus: issueAssignment.status,
-            newStatus: 'u_pending',
-            comments: 'Issue assigned to user by manager',
+            newStatus: newAssignUpdate.status,
+            comments: acceptSelfAssignment ? 'Issue self-assigned and accepted by Creative Lead' : 'Issue assigned to user by manager',
             relatedUserId: manager_id,
             assignedToUserId: user_id,
             assignedToUserName: assignedUser.name
@@ -6235,7 +6247,7 @@ const assignIssueToUser = async (req, res) => {
                 id: issueUserAssignment.id,
                 issue_assignment_id: issueUserAssignment.issue_assignment_id,
                 user_id: issueUserAssignment.user_id,
-                status: 'u_pending',
+                status: newAssignUpdate.status,
                 user: {
                     id: assignedUser.id,
                     name: assignedUser.name,
