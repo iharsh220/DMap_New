@@ -43,8 +43,8 @@ router.put('/:id/defer', authenticateToken, checkRole([1, 2, 3]), ro(req => ['wo
 // latest code..!!
 router.put('/:id/project', authenticateToken, checkRole([1, 2, 3]), ro(req => ['workRequest', req.params.id]), updateWorkRequestProject); // Update work request project
 router.delete('/:id', authenticateToken, checkRole([1, 2, 3]), deleteWorkRequest); // Delete a work request
-router.get('/:id/cancel-preview', authenticateToken, checkRole([1, 2, 3]), getCancelPreview); // What cancelling this project today would do (summary before confirming)
-router.put('/:id/cancel', authenticateToken, checkRole([1, 2, 3]), cancelWorkRequest); // Cancel a work request (body: reason)
+router.get('/:id/cancel-preview', authenticateToken, getCancelPreview); // What cancelling this project today would do (summary before confirming)
+router.put('/:id/cancel', authenticateToken, cancelWorkRequest); // Cancel a work request (body: reason)
 
 router.get('/:id/assignable-users', authenticateToken, checkRole([1, 2, 3]), getAssignableUsers); // Get users that can be assigned tasks for a specific work request
 router.get('/id/task-types', authenticateToken, checkRole([1, 2, 3]), getTaskTypesByWorkRequest); // Get task types for a specific work request based on its project_id or directly by project_id query param

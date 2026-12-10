@@ -1,5 +1,5 @@
 // Project cancellation (owner's requirement, 2026-11-06).
-//   - Who: the request's managers (work_request_managers) and Super Admin.
+//   - Who: the PMT requester, the request's managers, and Super Admin.
 //   - When: the cancellation date is always today; a reason is required; projects that are
 //     completed / cancelled / rejected / deleted cannot be cancelled.
 //   - Tasks and changes of the project:
@@ -19,7 +19,7 @@
 //   - Assigned CUs, the request's managers and the requester are emailed.
 const { sequelize } = require('../config/databaseConfig');
 const { recordWorkRequestHistory, recordTaskHistory, recordIssueHistory } = require('./historyService');
-const { isSuperAdmin, workRequestIdForTask, workRequestIdForIssue } = require('./accessService');
+const { isSuperAdmin, isManagerRole, isWorkRequestManager, workRequestIdForTask, workRequestIdForIssue } = require('./accessService');
 const { todayDateOnly } = require('../utils/validators');
 const { sendMail } = require('./mailService');
 const { renderTemplate } = require('./templateService');
@@ -90,10 +90,16 @@ const load = async (workRequestId, transaction) => {
     return { project, tasks, changes, people, lastUpload: latest && latest.last_upload !== '1000-01-01' ? latest.last_upload : null };
 };
 
-const canCancel = async (user, workRequestId) => {
-    if (isSuperAdmin(user)) return true;
-    const [row] = await q('SELECT 1 AS ok FROM work_request_managers WHERE work_request_id = :id AND manager_id = :uid LIMIT 1', { id: workRequestId, uid: user.id });
-    return !!row;
+const requireCancelAccess = async (user, project) => {
+    if (isSuperAdmin(user)) return;
+    const roleId = Number(user?.jobRole?.id);
+    if (!user?.id || !Number.isInteger(roleId) || roleId < 1 || roleId === 4) {
+        throw new CancelError(403, 'Access denied');
+    }
+    const allowed = isManagerRole(user)
+        ? await isWorkRequestManager(user.id, project.id)
+        : Number(user.id) === Number(project.user_id);
+    if (!allowed) throw new CancelError(404, 'Work request not found or not assigned to you');
 };
 
 // what a cancellation today would do; `blockers` lists why it cannot be done
@@ -137,7 +143,7 @@ const publicProject = p => ({ id: p.id, project_name: p.project_name, status: p.
 const preview = async (user, workRequestId) => {
     const data = await load(workRequestId);
     if (!data) throw new CancelError(404, 'Work request not found');
-    if (!(await canCancel(user, workRequestId))) throw new CancelError(404, 'Work request not found or not assigned to you');
+    await requireCancelAccess(user, data.project);
     const p = plan(data, todayDateOnly());
     return {
         project: publicProject(data.project),
@@ -160,7 +166,7 @@ const cancel = async (req, workRequestId, body = {}) => {
     const reason = parseReason(body.reason !== undefined ? body.reason : body.cancel_reason);
     const first = await load(workRequestId);
     if (!first) throw new CancelError(404, 'Work request not found');
-    if (!(await canCancel(user, workRequestId))) throw new CancelError(404, 'Work request not found or not assigned to you');
+    await requireCancelAccess(user, first.project);
     const today = todayDateOnly();
 
     const result = await sequelize.transaction(async (transaction) => {
@@ -219,7 +225,7 @@ const cancel = async (req, workRequestId, body = {}) => {
             },
             comments: reason,
             relatedUserId: data.project.user_id,
-            relatedManagerId: user.id
+            relatedManagerId: isManagerRole(user) || isSuperAdmin(user) ? user.id : null
         });
         return { data, p };
     });
