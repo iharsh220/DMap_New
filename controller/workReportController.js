@@ -34,7 +34,28 @@ const integer = value => ['string', 'number'].includes(typeof value) ? parseId(v
 const OPERATIONAL = 'Operational';
 const OPERATIONAL_VERTICAL = 'operational'; // division_id value the Super Admin sends for the Operational vertical
 const workTypes = ['Task', 'Changes', OPERATIONAL];
-const OPERATIONAL_TASK_TYPES = ['Meeting', 'MIS Report Creation', 'PPT Creation', 'R&D', 'Coordination'];
+const OPERATIONAL_TASK_TYPES = [
+    'Meeting',
+    'MIS Report Creation',
+    'PPT Creation',
+    'R&D',
+    'Coordination',
+    'Planning',
+    'Booking',
+    'Calling & Follow-up',
+    'Presentation',
+    'Approvals',
+    'Vendor Management',
+    'Research & Development',
+    'Training & Learning',
+    'Knowledge Transfer',
+    'Installation & SetupTesting',
+    'Orientation',
+    'Event Management',
+    'MIS & Report',
+    'Follow-up',
+    'Billing',
+];
 const DIGILABS_DEPARTMENT_ID = 9;
 
 async function profile(userId, admin) {

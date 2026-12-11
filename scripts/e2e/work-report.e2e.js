@@ -138,8 +138,15 @@ const ids = r => (r.body.data || []).map(x => x.id);
         check('manager deletes own entry', d4.status === 200);
 
         // Operational work type (everyone) and Operational vertical (Super Admin)
+        const expectedOperationalTaskTypes = [
+            'Meeting', 'MIS Report Creation', 'PPT Creation', 'R&D', 'Coordination',
+            'Planning', 'Booking', 'Calling & Follow-up', 'Presentation', 'Approvals',
+            'Vendor Management', 'Research & Development', 'Training & Learning',
+            'Knowledge Transfer', 'Installation & SetupTesting', 'Orientation',
+            'Event Management', 'MIS & Report', 'Follow-up', 'Billing'
+        ];
         check('options: work types incl. Operational + its task types', JSON.stringify(aOpts.workTypes) === '["Task","Changes","Operational"]'
-            && JSON.stringify(aOpts.operationalTaskTypes) === '["Meeting","MIS Report Creation","PPT Creation","R&D","Coordination"]');
+            && JSON.stringify(aOpts.operationalTaskTypes) === JSON.stringify(expectedOperationalTaskTypes));
         const opBody = { ...(await entry(ARTIST)), work_type: 'Operational', task_type: 'R&D', work_name: 'E2E operational by artist' };
         delete opBody.task_type_id;
         const op1 = await api(ARTIST, 'POST', R + 'data', opBody);
